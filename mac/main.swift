@@ -1220,10 +1220,18 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 580),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Kitbridge Contacts"
-        window.contentView = NSHostingView(rootView: PhoneContactPicker(entries: entries) { [weak self, weak window] entry in
-            window?.close()
-            self?.contactPickerWindow = nil
-            self?.confirmContactDial(entry.dial, name: entry.name)
+        window.contentView = NSHostingView(rootView: PhoneContactPicker(entries: entries) { [weak self] entry in
+            // Don't close and release the hosting window while SwiftUI is still
+            // dispatching this button action. AppKit may otherwise tear down the
+            // active view tree before its event callback has unwound.
+            let number = entry.dial
+            let name = entry.name
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.contactPickerWindow?.close()
+                self.contactPickerWindow = nil
+                self.confirmContactDial(number, name: name)
+            }
         })
         window.center(); contactPickerWindow = window
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
