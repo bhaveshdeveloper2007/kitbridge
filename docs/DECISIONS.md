@@ -1,0 +1,38 @@
+# Engineering decisions
+
+## 2026-12-06: extend Kitbridge rather than replace it
+
+The supplied prompt's Mac + Android product maps to this repository: it already
+has a SwiftUI Mac app and Kotlin Android app with working call, notification,
+contact, clipboard, and encrypted local-network features. Keep this codebase as
+the implementation target and preserve those user-tested flows. The adjacent
+`PhoneBridge` folder is a separate Tauri upstream project and is not part of
+this change.
+
+## 2026-12-06: choose conservative fallbacks for privileged features
+
+- Keep cellular call audio as an experimental, device-dependent feature; do not
+  make audio routing mandatory to use call controls.
+- Do not claim Mac lock/unlock detection until each action is verified on the
+  current OS with immediate password-on-wake enabled.
+- Build camera and microphone integration as signed system extensions; never
+  present a preview or mock waveform as a registered system device.
+- Keep remote Mac unlock disabled until the Bluetooth HID path and its security
+  properties are proven. Never transmit a Mac account password.
+- Keep call recording off until the recording indicator, consent notice,
+  storage, playback, and reconnect behavior are implemented and verified.
+
+## 2026-12-06: preserve the current platform floor initially
+
+The current Android cryptographic exchange uses the platform XDH/X25519
+provider and the app's `minSdk` is 33. Keep API 33 as the minimum for this
+increment rather than silently weakening or replacing its pairing crypto to
+match the prompt's API 29 target. Revisit only with a tested crypto provider.
+
+## 2026-12-06: align new UI with supplied PhoneLink mockups
+
+Use the supplied dark palette, mint status color, rose/red destructive actions,
+sidebar navigation, and 44 px minimum interactive controls for any new screens.
+Existing app labels and navigation should remain understandable to users during
+the transition.
+

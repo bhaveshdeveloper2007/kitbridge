@@ -1,0 +1,32 @@
+# Manual and automated verification
+
+## Phase 0 evidence
+
+- [x] Device enumeration: V2437 at `192.168.1.15:5555`, model V2437, Android
+  16 / API 36; `com.harshkit.phonebridge` is installed.
+- [x] Toolchain: macOS 27.2.1; Xcode 27.2 is installed. The default developer
+  directory points to Command Line Tools; setting `DEVELOPER_DIR` to the full
+  Xcode developer directory enables the SwiftUI compiler macros.
+- [x] Existing Mac SwiftUI logic check: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swiftc -D TEST main.swift -o /tmp/Kitbridge-phase0-test && /tmp/Kitbridge-phase0-test --test` → `ok`.
+- [x] Android debug build: `./gradlew assembleDebug` with JDK 17 and the installed Android SDK → `BUILD SUCCESSFUL`, no Kotlin warnings. The build's first run needed `ANDROID_HOME` and the JDK 17 path set explicitly.
+- [x] Camera Extension template is present in the installed Xcode templates.
+- [ ] **Needs human test:** place a real carrier call, answer/end from Mac, and
+  verify both directions of wireless call audio with the phone not connected
+  by USB. Repeat on an unsupported app/device to confirm graceful fallback.
+- [ ] **Needs human test:** enable “require password immediately”, request Mac
+  lock from Android, and confirm the screen locks and requires authentication.
+- [ ] **Needs human test:** lock and unlock the Mac while Kitbridge is running;
+  confirm exactly one unlock event reaches the phone within three seconds.
+- [ ] **Needs human test:** install/approve a signed Core Media I/O extension,
+  then select its camera in QuickTime or FaceTime.
+- [ ] **Needs human test:** install/approve a signed AudioDriverKit device and
+  select it as microphone input in a conferencing app.
+- [ ] **Needs human test:** pair the phone as a Bluetooth HID device and verify
+  whether typing is possible at the awake lock screen; separately test sleep.
+  Do not enter or persist a real account password during this feasibility test.
+
+## Remaining project acceptance checks
+
+Add feature-specific automated tests and exact device steps here as each phase
+is implemented. No feature is considered verified merely because it compiles.
+

@@ -572,7 +572,8 @@ class BridgeService : NotificationListenerService() {
     private fun lastMessageIsMine(n: Notification): Boolean {
         @Suppress("DEPRECATION") val msgs = n.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return false
         val last = msgs.lastOrNull() as? Bundle ?: return false
-        return last.getCharSequence("sender") == null && last.get("sender_person") == null
+        return last.getCharSequence("sender") == null &&
+            last.getParcelable("sender_person", android.app.Person::class.java) == null
     }
 
     private fun avatar(photo: android.graphics.drawable.Drawable?, icon: android.graphics.drawable.Drawable, size: Int = 192): String {
