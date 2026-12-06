@@ -542,6 +542,7 @@ class BridgeService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         instance = this
+        BlindNotice.sync(this)
         publishShareShortcut(this)
         Link.start(this)
         ClipWatch.start(this)
@@ -936,7 +937,10 @@ object ClipWatch {
         Thread.sleep(3000)
         probeSkip = 0
         if (onScreen) return@thread
-        if (healthy) BlindNotice.hide(appCtx) else BlindNotice.show(appCtx)
+        // Some Android vendors don't emit the ClipboardService denial line in logcat even
+        // when READ_LOGS is granted. That makes this signal a false negative, not a missing
+        // permission. The setup reminder must follow the permission state, not logcat output.
+        BlindNotice.sync(appCtx)
     }
 
 
@@ -1011,14 +1015,19 @@ fun publishShareShortcut(c: Context) = runCatching {
 /** "Turn on copy to Mac" — shown only while Android hasn't granted the log access the clipboard watcher needs. */
 object BlindNotice {
     private const val ID = 7
+    fun sync(c: Context) {
+        if (c.checkSelfPermission(Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED) hide(c)
+        else show(c)
+    }
     fun show(c: Context) {
+        if (c.checkSelfPermission(Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED) return hide(c)
         val nm = c.getSystemService(android.app.NotificationManager::class.java)
         nm.createNotificationChannel(android.app.NotificationChannel("setup", "Setup", android.app.NotificationManager.IMPORTANCE_DEFAULT))
         val open = android.app.PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE)
         nm.notify(ID, Notification.Builder(c, "setup")
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Turn on copy to Mac")
-            .setContentText("Tap, then choose Allow, so what you copy reaches your Mac.")
+            .setContentTitle("Clipboard sync needs setup")
+            .setContentText("Reconnect this phone to Kitbridge on your Mac to finish clipboard setup.")
             .setContentIntent(open).setAutoCancel(true).build())
     }
     fun hide(c: Context) = c.getSystemService(android.app.NotificationManager::class.java).cancel(ID)

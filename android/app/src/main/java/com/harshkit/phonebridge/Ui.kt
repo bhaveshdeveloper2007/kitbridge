@@ -337,7 +337,7 @@ class MainActivity : KitActivity() {
 
     override fun onResume() {
         super.onResume()
-        BlindNotice.hide(this)
+        BlindNotice.sync(this)
         ClipWatch.restartIfBlind() // on screen now, so Android can ask "Allow log access?"
         buildPerms()
         tick.post(object : Runnable {
