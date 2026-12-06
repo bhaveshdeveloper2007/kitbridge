@@ -31,7 +31,7 @@ final class AudioServer {
     private AudioServer() {
     }
 
-    static void serve(String socketName, int prebufferMs, boolean muteMic) throws Exception {
+    static void serve(String socketName, int prebufferMs, boolean muteMic, String initialRoute) throws Exception {
         LocalServerSocket server = new LocalServerSocket(socketName);
         exitUnlessConnectedWithin(ACCEPT_TIMEOUT_MS);
         System.out.println("READY " + Protocol.VERSION);
@@ -43,7 +43,7 @@ final class AudioServer {
         Protocol.Channel channel = new Protocol.Channel(client.getInputStream(), client.getOutputStream());
         channel.sendText(Protocol.HELLO, "PhoneBridge " + Protocol.VERSION + " "
                 + Protocol.SAMPLE_RATE + " " + Protocol.FRAME_MS);
-        CallWatcher watcher = new CallWatcher(channel, prebufferMs, muteMic);
+        CallWatcher watcher = new CallWatcher(channel, prebufferMs, muteMic, initialRoute);
         try {
             watcher.start();
             receiveFromMac(channel, watcher);
@@ -62,6 +62,8 @@ final class AudioServer {
             }
             if (frame.type == Protocol.UPLINK) {
                 watcher.uplink(frame.payload);
+            } else if (frame.type == Protocol.ROUTE) {
+                watcher.selectRoute(new String(frame.payload, java.nio.charset.StandardCharsets.UTF_8));
             }
         }
     }
@@ -100,12 +102,18 @@ final class AudioServer {
         private final boolean muteMic;
         private volatile boolean running = true;
         private volatile LiveCall live;
+        private volatile String route = "mac";
         private Thread thread;
 
-        CallWatcher(Protocol.Channel channel, int prebufferMs, boolean muteMic) {
+        CallWatcher(Protocol.Channel channel, int prebufferMs, boolean muteMic, String initialRoute) {
             this.channel = channel;
             this.prebufferMs = prebufferMs;
             this.muteMic = muteMic;
+            this.route = initialRoute;
+            if ("speaker".equals(initialRoute) || "earpiece".equals(initialRoute)) {
+                try { CallAudio.selectPhoneRoute(initialRoute); }
+                catch (Exception error) { System.out.println("ERROR route: " + describe(error)); }
+            }
         }
 
         void start() {
@@ -120,19 +128,38 @@ final class AudioServer {
             }
         }
 
+        synchronized void selectRoute(String selected) {
+            if (!("mac".equals(selected) || "speaker".equals(selected) || "earpiece".equals(selected))) return;
+            route = selected;
+            try {
+                if ("mac".equals(selected)) CallAudio.selectMacRoute();
+                else CallAudio.selectPhoneRoute(selected);
+            } catch (Exception error) {
+                System.out.println("ERROR route: " + describe(error));
+            }
+            if (!"mac".equals(selected)) closeLive();
+        }
+
         @Override
         public void run() {
             try {
                 AudioManager audio = ShellRuntime.install().getSystemService(AudioManager.class);
+                boolean idleRouteRestored = false;
                 while (running) {
                     boolean inCall = isCallMode(audio.getMode());
-                    if (inCall && live == null) {
+                    if (!inCall && !idleRouteRestored) {
+                        CallAudio.restoreIdleRoute();
+                        idleRouteRestored = true;
+                    }
+                    if (inCall && "mac".equals(route) && live == null) {
+                        idleRouteRestored = false;
                         live = LiveCall.open(channel, prebufferMs, muteMic);
                         channel.sendText(Protocol.CALL, "1");
-                    } else if (!inCall && live != null) {
+                    } else if ((!inCall || !"mac".equals(route)) && live != null) {
                         closeLive();
                         channel.sendText(Protocol.CALL, "0");
                     }
+                    if (inCall) idleRouteRestored = false;
                     Thread.sleep(MODE_POLL_MS);
                 }
             } catch (InterruptedException stopping) {
@@ -160,7 +187,7 @@ final class AudioServer {
             }
         }
 
-        private void closeLive() {
+        private synchronized void closeLive() {
             LiveCall current = live;
             live = null;
             if (current != null) {

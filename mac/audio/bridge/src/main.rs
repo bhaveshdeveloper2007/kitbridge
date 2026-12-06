@@ -28,18 +28,24 @@ fn run() -> Result<(), String> {
             speaker: None,
             mute_phone_mic: std::env::var("KITBRIDGE_MUTE_PHONE_MIC").map(|v| v != "0").unwrap_or(true),
             mute_mac_mic: std::env::var("KITBRIDGE_MUTE_MAC_MIC").map(|v| v == "1").unwrap_or(false),
+            initial_route: std::env::var("KITBRIDGE_CALL_ROUTE").unwrap_or_else(|_| "mac".to_owned()),
         },
         move |event| {
             let _ = events.send(event);
         },
     );
-    let (stop, stopped) = mpsc::channel();
+    let (command_tx, commands) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = io::stdin().lock().lines().next();
-        let _ = stop.send(());
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if command_tx.send(line).is_err() { break; }
+        }
     });
 
     loop {
+        while let Ok(command) = commands.try_recv() {
+            if command.trim() == "stop" { session.stop(); return Ok(()); }
+            if let Some(route) = command.trim().strip_prefix("route ") { session.set_route(route); }
+        }
         match received.recv_timeout(Duration::from_millis(250)) {
             Ok(SessionEvent::Connecting { step }) => println!("STATUS {step}"),
             Ok(SessionEvent::Ready { via }) => println!("STATUS Mac audio ready over {}", via.label()),
@@ -51,10 +57,7 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err("The audio helper stopped unexpectedly.".into()),
-            Err(mpsc::RecvTimeoutError::Timeout) if stopped.try_recv().is_ok() => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
-    session.stop();
-    Ok(())
 }

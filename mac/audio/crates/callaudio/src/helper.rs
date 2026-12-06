@@ -46,14 +46,13 @@ pub(crate) struct HelperProcess {
 }
 
 impl HelperProcess {
-    pub(crate) fn start(adb: &Adb, serial: &str, prebuffer_ms: u32, mute_phone_mic: bool) -> Result<Self, String> {
+    pub(crate) fn start(adb: &Adb, serial: &str, prebuffer_ms: u32, mute_phone_mic: bool, initial_route: &str) -> Result<Self, String> {
         install(adb, serial)?;
         let socket = socket_name();
         let mut command =
             format!("CLASSPATH={REMOTE_JAR} app_process / {MAIN_CLASS} serve {socket} {prebuffer_ms}");
-        if mute_phone_mic {
-            command.push_str(" mute-mic");
-        }
+        command.push_str(if mute_phone_mic { " mute-mic" } else { " no-mute" });
+        command.push_str(&format!(" {initial_route}"));
         let mut child = adb
             .spawn_shell(serial, &command)
             .map_err(|error| format!("Couldn't start the phone helper: {error}"))?;

@@ -31,6 +31,8 @@ final class Protocol {
     static final int STATUS = 'S';
     /** Phone to Mac: "1" when a call's audio is live, "0" when it ends. */
     static final int CALL = 'C';
+    /** Mac to phone: select mac, earpiece, or speaker for the active call. */
+    static final int ROUTE = 'R';
     /** Mac to phone: stop. */
     static final int QUIT = 'Q';
 

@@ -37,7 +37,8 @@ public final class Main {
                     throw new IllegalArgumentException("usage: serve SOCKET PREBUFFER_MS [mute-mic]");
                 }
                 boolean muteMic = args.length > 3 && args[3].equals("mute-mic");
-                AudioServer.serve(args[1], Integer.parseInt(args[2]), muteMic);
+                String route = args.length > 4 ? args[4] : "mac";
+                AudioServer.serve(args[1], Integer.parseInt(args[2]), muteMic, route);
                 break;
             case "info":
                 Diagnostics.info();
@@ -46,9 +47,23 @@ public final class Main {
                 Diagnostics.tone(args.length > 1 ? Integer.parseInt(args[1]) : 8);
                 break;
             case "route":
-                if (args.length < 2 || !(args[1].equals("speaker") || args[1].equals("earpiece"))) {
-                    throw new IllegalArgumentException("usage: route speaker|earpiece");
+                if (args.length < 2) throw new IllegalArgumentException("usage: route speaker|earpiece|probe|cleanup");
+                if (args[1].equals("cleanup")) {
+                    CallAudio.restoreIdleRoute();
+                    System.out.println("ROUTE_IDLE_RESTORED");
+                    break;
                 }
+                if (args[1].equals("probe")) {
+                    CallAudio.RouteState state = CallAudio.beginMacRoute();
+                    try {
+                        System.out.println("ROUTE_MUTE " + CallAudio.isVoiceCallMuted());
+                    } finally {
+                        CallAudio.restorePhoneRoute(state);
+                    }
+                    System.out.println("ROUTE_RESTORED " + CallAudio.isVoiceCallMuted());
+                    break;
+                }
+                if (!(args[1].equals("speaker") || args[1].equals("earpiece"))) throw new IllegalArgumentException("usage: route speaker|earpiece|probe|cleanup");
                 CallAudio.selectPhoneRoute(args[1]);
                 break;
             default:

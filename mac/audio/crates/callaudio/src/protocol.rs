@@ -16,6 +16,7 @@ pub const ERROR: u8 = b'E';
 pub const STATUS: u8 = b'S';
 /// Phone to Mac: `1` when a call's audio goes live, `0` when it ends.
 pub const CALL: u8 = b'C';
+pub const ROUTE: u8 = b'R';
 pub const QUIT: u8 = b'Q';
 
 const MAX_PAYLOAD: usize = u16::MAX as usize;
@@ -27,6 +28,7 @@ pub enum Frame {
     Downlink(Vec<u8>),
     /// Whether a call's audio is live on the phone.
     Call(bool),
+    Route(String),
     Error(String),
     Status(String),
     Other(u8),
@@ -57,6 +59,7 @@ pub fn read_frame(input: &mut impl Read) -> io::Result<Option<Frame>> {
         HELLO => Frame::Hello(text()),
         DOWNLINK => Frame::Downlink(payload),
         CALL => Frame::Call(payload.first() == Some(&b'1')),
+        ROUTE => Frame::Route(text()),
         ERROR => Frame::Error(text()),
         STATUS => Frame::Status(text()),
         other => Frame::Other(other),

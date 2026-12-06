@@ -6,6 +6,9 @@ import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
+import android.content.Context;
+
+import java.lang.reflect.Constructor;
 
 /**
  * The two halves of a cellular call's audio, as the shell user can reach them:
@@ -22,35 +25,42 @@ final class CallAudio {
     private CallAudio() {
     }
 
+    /** app_process's service cache returns a context-less AudioManager on Android 16. */
+    private static AudioManager audioManager() throws Exception {
+        Context context = ShellRuntime.install();
+        Constructor<AudioManager> constructor = AudioManager.class.getDeclaredConstructor(Context.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(context);
+    }
+
     static final class RouteState {
-        final int voiceVolume;
-        final boolean speakerphone;
-        RouteState(int voiceVolume, boolean speakerphone) {
-            this.voiceVolume = voiceVolume;
-            this.speakerphone = speakerphone;
+        final boolean voiceMuted;
+        RouteState(boolean voiceMuted) {
+            this.voiceMuted = voiceMuted;
         }
     }
 
     /** Keep the handset quiet while call audio is being carried by Kitbridge on the Mac. */
     static RouteState beginMacRoute() throws Exception {
-        AudioManager audio = ShellRuntime.install().getSystemService(AudioManager.class);
-        RouteState previous = new RouteState(audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL),
-                audio.isSpeakerphoneOn());
-        audio.setSpeakerphoneOn(false);
-        audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0);
+        AudioManager audio = audioManager();
+        RouteState previous = new RouteState(audio.isStreamMute(AudioManager.STREAM_VOICE_CALL));
+        if (!previous.voiceMuted) audio.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_MUTE, 0);
         return previous;
     }
 
     /** Restore the user's handset route and call volume when switching away from Mac audio. */
     static void restorePhoneRoute(RouteState previous) throws Exception {
-        AudioManager audio = ShellRuntime.install().getSystemService(AudioManager.class);
-        audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, previous.voiceVolume, 0);
-        audio.setSpeakerphoneOn(previous.speakerphone);
+        AudioManager audio = audioManager();
+        if (!previous.voiceMuted) audio.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0);
+    }
+
+    static boolean isVoiceCallMuted() throws Exception {
+        return audioManager().isStreamMute(AudioManager.STREAM_VOICE_CALL);
     }
 
     /** Select the handset receiver or loudspeaker for a normal phone-side call. */
     static void selectPhoneRoute(String route) throws Exception {
-        AudioManager audio = ShellRuntime.install().getSystemService(AudioManager.class);
+        AudioManager audio = audioManager();
         boolean speaker = "speaker".equals(route);
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             int type = speaker ? android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
@@ -60,6 +70,19 @@ final class CallAudio {
             }
         }
         audio.setSpeakerphoneOn(speaker);
+    }
+
+    static void selectMacRoute() throws Exception {
+        AudioManager audio = audioManager();
+        if (android.os.Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice();
+        else audio.setSpeakerphoneOn(false);
+    }
+
+    static void restoreIdleRoute() throws Exception {
+        AudioManager audio = audioManager();
+        audio.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0);
+        if (android.os.Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice();
+        else audio.setSpeakerphoneOn(false);
     }
 
     static AudioRecord openDownlink() throws Exception {
@@ -112,7 +135,7 @@ final class CallAudio {
 
     /** Mutes or unmutes the phone's own microphone; returns the previous state. */
     static boolean setPhoneMicMuted(boolean muted) throws Exception {
-        AudioManager audioManager = ShellRuntime.install().getSystemService(AudioManager.class);
+        AudioManager audioManager = audioManager();
         boolean previous = audioManager.isMicrophoneMute();
         audioManager.setMicrophoneMute(muted);
         return previous;

@@ -37,6 +37,7 @@ pub struct SessionConfig {
     pub speaker: Option<String>,
     pub mute_phone_mic: bool,
     pub mute_mac_mic: bool,
+    pub initial_route: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -61,30 +62,33 @@ enum Input {
     CallerLevel(f32),
     CallLive(bool),
     PhoneGone(Result<(), String>),
+    Route(String),
 }
 
 pub struct Session {
     stop: Arc<AtomicBool>,
+    control: SyncSender<Input>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Session {
     pub fn start(config: SessionConfig, on_event: impl Fn(SessionEvent) + Send + Sync + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let (control, commands) = mpsc::sync_channel(8);
         let events: Events = Arc::new(on_event);
         let spawned = {
             let stop = Arc::clone(&stop);
             let events = Arc::clone(&events);
             thread::Builder::new().name("call-audio".into()).spawn(move || {
-                let error = run(&config, &stop, &events).err();
+                let error = run(&config, &stop, &events, commands).err();
                 events(SessionEvent::Stopped { error });
             })
         };
         match spawned {
-            Ok(thread) => Self { stop, thread: Some(thread) },
+            Ok(thread) => Self { stop, control, thread: Some(thread) },
             Err(error) => {
                 events(SessionEvent::Stopped { error: Some(format!("Couldn't start call audio: {error}")) });
-                Self { stop, thread: None }
+                Self { stop, control, thread: None }
             }
         }
     }
@@ -92,6 +96,12 @@ impl Session {
     /// Stops and waits; the phone helper can take a second or two to exit.
     pub fn stop(mut self) {
         self.halt();
+    }
+
+    pub fn set_route(&self, route: &str) {
+        if matches!(route, "mac" | "speaker" | "earpiece") {
+            let _ = self.control.try_send(Input::Route(route.to_owned()));
+        }
     }
 
     fn halt(&mut self) {
@@ -117,7 +127,7 @@ struct Playback {
     rate: Arc<AtomicU32>,
 }
 
-fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events) -> Result<(), String> {
+fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands: mpsc::Receiver<Input>) -> Result<(), String> {
     events(SessionEvent::Connecting { step: "Finding the phone…".to_owned() });
     let target = network::find_phone(&config.adb, &config.prefs)?;
     if stop.load(Ordering::SeqCst) {
@@ -125,7 +135,7 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events) -> Resul
     }
     let via = target.via;
     events(SessionEvent::Connecting { step: format!("Connecting over {}…", via.label()) });
-    let helper = HelperProcess::start(&config.adb, &target.serial, via.buffer_ms(), config.mute_phone_mic)?;
+    let helper = HelperProcess::start(&config.adb, &target.serial, via.buffer_ms(), config.mute_phone_mic, &config.initial_route)?;
     let mut link = connect(helper.port)?;
 
     let playback = Playback {
@@ -146,6 +156,13 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events) -> Resul
     let outcome = loop {
         if stop.load(Ordering::SeqCst) {
             break Ok(());
+        }
+        while let Ok(Input::Route(route)) = commands.try_recv() {
+            protocol::write_frame(&mut link, protocol::ROUTE, route.as_bytes())
+                .map_err(|error| format!("Couldn't switch call audio: {error}"))?;
+            if route != "mac" && live.take().is_some() {
+                events(SessionEvent::Ready { via });
+            }
         }
         match received.recv_timeout(POLL) {
             Ok(Input::Microphone(chunk)) => {
@@ -183,6 +200,11 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events) -> Resul
             }
             Ok(Input::CallLive(true)) => {}
             Ok(Input::PhoneGone(result)) => break result,
+            Ok(Input::Route(route)) => {
+                protocol::write_frame(&mut link, protocol::ROUTE, route.as_bytes())
+                    .map_err(|error| format!("Couldn't switch call audio: {error}"))?;
+                if route != "mac" && live.take().is_some() { events(SessionEvent::Ready { via }); }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break Err("The audio reader stopped.".to_owned()),
         }

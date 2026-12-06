@@ -111,6 +111,10 @@
             android:name=".SecurityActionReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".CallAudioRouteReceiver"
+            android:exported="false" />
+
         <provider
             android:name=".ImageProvider"
             android:authorities="com.harshkit.phonebridge.img"

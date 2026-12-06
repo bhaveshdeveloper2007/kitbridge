@@ -3,6 +3,7 @@ package com.harshkit.phonebridge
 import android.Manifest
 import android.app.Activity
 import android.app.Notification
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -475,6 +476,10 @@ object Link {
                 send(JSONObject().put("t", "callacted").put("id", id).put("act", what).put("ok", ok))
                 return
             }
+            "call_audio_route" -> {
+                PhoneCallAudio.select(ctx, j.optString("route"), sendToMac = false)
+                return
+            }
             "diag" -> { thread { send(diagnostics()) }; return }
             "dial" -> {
                 android.util.Log.i("Kitbridge", "Dial request received")
@@ -612,6 +617,8 @@ class BridgeService : NotificationListenerService() {
                             if (callState == "ringing") { put("answer"); put("decline") }
                             else if (callState == "active") put("hangup")
                         }))
+                    if (callState == "active") PhoneCallAudio.show(this@BridgeService)
+                    else PhoneCallAudio.dismiss(this@BridgeService)
                 }
             }
             @Suppress("DEPRECATION")
@@ -620,6 +627,8 @@ class BridgeService : NotificationListenerService() {
                 phoneStateListeners += telephony to callback
             }.onFailure { android.util.Log.w("Kitbridge", "Call state listener failed for subscription $subId: ${it.javaClass.simpleName}") }
         }
+        if (manager.callState == android.telephony.TelephonyManager.CALL_STATE_OFFHOOK) PhoneCallAudio.show(this)
+        else PhoneCallAudio.dismiss(this)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) = forward(sbn, live = true)
@@ -778,6 +787,68 @@ class SmsReceiver : BroadcastReceiver() {
         // detection only. The message is shown on the Mac via the Messages app's notification (which can be replied to).
         Link.send(JSONObject().put("t", "otp").put("from", parts[0].displayOriginatingAddress)
             .put("text", parts.joinToString("") { it.displayMessageBody }))
+    }
+}
+
+/** Persistent in-call route controls in Android's notification shade. */
+object PhoneCallAudio {
+    private const val CHANNEL = "call-audio"
+    private const val NOTIFICATION_ID = 28
+    private const val ACTION = "com.harshkit.phonebridge.CALL_AUDIO_ROUTE"
+
+    fun show(context: Context) {
+        val app = context.applicationContext
+        if (Build.VERSION.SDK_INT >= 33 && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(CHANNEL) == null) {
+            manager.createNotificationChannel(android.app.NotificationChannel(CHANNEL, "Call audio", android.app.NotificationManager.IMPORTANCE_LOW))
+        }
+        val route = app.getSharedPreferences("bridge", Context.MODE_PRIVATE).getString("callAudioRoute", "phone") ?: "phone"
+        val notification = Notification.Builder(app, CHANNEL)
+            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setContentTitle("Kitbridge call audio")
+            .setContentText("Current route: ${label(route)} · tap an option to switch")
+            .setCategory(Notification.CATEGORY_CALL)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(action(app, "mac", "Kitbridge / Mac", 2801))
+            .addAction(action(app, "earpiece", "Phone earpiece", 2802))
+            .addAction(action(app, "speaker", "Phone speaker", 2803))
+            .build()
+        manager.notify(NOTIFICATION_ID, notification)
+    }
+
+    fun dismiss(context: Context) {
+        context.getSystemService(android.app.NotificationManager::class.java).cancel(NOTIFICATION_ID)
+    }
+
+    fun select(context: Context, route: String, sendToMac: Boolean) {
+        if (route !in setOf("mac", "earpiece", "speaker")) return
+        val app = context.applicationContext
+        app.getSharedPreferences("bridge", Context.MODE_PRIVATE).edit().putString("callAudioRoute", route).apply()
+        if (sendToMac) Link.send(JSONObject().put("t", "call_audio_route").put("route", route))
+        show(app)
+    }
+
+    private fun action(context: Context, route: String, title: String, requestCode: Int): Notification.Action {
+        val intent = Intent(context, CallAudioRouteReceiver::class.java).setAction(ACTION).putExtra("route", route)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        val pending = PendingIntent.getBroadcast(context, requestCode, intent, flags)
+        return Notification.Action.Builder(android.R.drawable.sym_action_call, title, pending).build()
+    }
+
+    private fun label(route: String) = when (route) {
+        "mac" -> "Kitbridge / Mac"
+        "speaker" -> "Phone speaker"
+        else -> "Phone earpiece"
+    }
+}
+
+class CallAudioRouteReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == "com.harshkit.phonebridge.CALL_AUDIO_ROUTE") {
+            PhoneCallAudio.select(context, intent.getStringExtra("route").orEmpty(), sendToMac = true)
+        }
     }
 }
 

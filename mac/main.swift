@@ -1413,7 +1413,10 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         } else { call.since = nil }
         log("call \(state) from \(call.app); shape \((j["shape"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? "-")")
         if call.state == "ringing" { startRing() } else { stopRing() }
-        if callAudioEnabled && call.state == "active" && audioProcess == nil { startCallAudio() }
+        if call.state == "active" && audioProcess == nil {
+            send(["t": "call_audio_route", "route": callAudioRoute])
+            startCallAudio()
+        }
         presentCallPanel()
     }
 
@@ -1528,25 +1531,22 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         UserDefaults.standard.set(route == "mac", forKey: "macCallAudio")
         dashboard.audioRoute = route
         dashboard.audioEnabled = route == "mac"
+        if call.state == "active" {
+            if audioProcess == nil { startCallAudio() }
+            if let input = audioInput {
+                try? input.fileHandleForWriting.write(contentsOf: Data("route \(route)\n".utf8))
+            }
+        }
         if route == "mac" {
-            if callPanel != nil && call.state == "active" { startCallAudio() }
+            send(["t": "call_audio_route", "route": "mac"])
             call.audioStatus = call.state == "active" ? "Connecting Mac audio…" : "Mac audio selected"
             refresh()
             return
         }
         call.audioLive = false
         call.audioLevel = 0
-        call.audioStatus = route == "speaker" ? "Switching to phone speaker…" : "Switching to phone earpiece…"
-        let applyPhoneRoute = { [weak self] in
-            guard let self, self.call.state == "active" else { return }
-            let mode = route == "speaker" ? "speaker" : "earpiece"
-            self.runADBOnConnectedPhone(["shell", "CLASSPATH=/data/local/tmp/phonebridge-helper.jar app_process / dev.abin.phonebridge.Main route \(mode)"]) { ok, _ in
-                guard self.callAudioRoute == route else { return }
-                self.call.audioStatus = ok ? (route == "speaker" ? "Phone audio · speaker" : "Phone audio · earpiece") : "Couldn't change the phone audio route; choose it on the phone"
-                self.refresh()
-            }
-        }
-        stopCallAudio(completion: applyPhoneRoute)
+        send(["t": "call_audio_route", "route": route])
+        call.audioStatus = route == "speaker" ? "Phone audio · speaker" : "Phone audio · earpiece"
         refresh()
     }
 
@@ -1562,6 +1562,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         var environment = ProcessInfo.processInfo.environment
         environment["KITBRIDGE_MUTE_PHONE_MIC"] = (UserDefaults.standard.object(forKey: "mutePhoneMicForMacAudio") as? Bool ?? true) ? "1" : "0"
         environment["KITBRIDGE_MUTE_MAC_MIC"] = macMicMuted ? "1" : "0"
+        environment["KITBRIDGE_CALL_ROUTE"] = callAudioRoute
         if let phoneADBAddress { environment["KITBRIDGE_PHONE_ADDRESS"] = phoneADBAddress }
         audioFailureReason = nil
         process.environment = environment
@@ -1821,6 +1822,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             if j["kind"] as? String == "calls" { receiveRecentCalls(j["items"], source: j["source"] as? String) }
         case "callacted":
             if j["ok"] as? Bool != true, (j["id"] as? String) == call.id { call.pending = "Couldn't reach the phone's call buttons" }
+        case "call_audio_route":
+            if let route = j["route"] as? String { setCallAudioRoute(route) }
         case "dialed":
             let how = j["how"] as? String ?? (j["ok"] as? Bool == true ? "placed" : "error")
             log("dial result: \(how)")
