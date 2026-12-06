@@ -8,7 +8,9 @@
   directory points to Command Line Tools; setting `DEVELOPER_DIR` to the full
   Xcode developer directory enables the SwiftUI compiler macros.
 - [x] Existing Mac SwiftUI logic check: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swiftc -D TEST main.swift -o /tmp/Kitbridge-phase0-test && /tmp/Kitbridge-phase0-test --test` → `ok`.
-- [x] Android debug build: `./gradlew assembleDebug` with JDK 17 and the installed Android SDK → `BUILD SUCCESSFUL`, no Kotlin warnings. The build's first run needed `ANDROID_HOME` and the JDK 17 path set explicitly.
+- [x] Mac pairing-key migration: the Swift logic check returned `ok`; the key was readable from the expected Keychain service, was 64 hex characters, and the legacy file was removed only after the Keychain item existed.
+- [x] Android debug build: `./gradlew assembleDebug` with JDK 17 and the installed Android SDK → `BUILD SUCCESSFUL`. The build's first run needed `ANDROID_HOME` and the JDK 17 path set explicitly.
+- [ ] **Needs human test:** upgrade the already paired phone, confirm its key is migrated into Android Keystore, then reconnect without re-pairing.
 - [x] Camera Extension template is present in the installed Xcode templates.
 - [ ] **Needs human test:** place a real carrier call, answer/end from Mac, and
   verify both directions of wireless call audio with the phone not connected

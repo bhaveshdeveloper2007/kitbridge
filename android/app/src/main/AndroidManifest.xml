@@ -32,7 +32,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules">
 
         <activity android:name=".MainActivity" android:exported="true"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            android:theme="@style/KitbridgeTheme">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -43,7 +43,7 @@
         <activity
             android:name=".HistoryActivity"
             android:exported="false"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+            android:theme="@style/KitbridgeTheme" />
 
         <activity
             android:name=".PairActivity"

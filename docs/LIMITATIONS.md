@@ -20,8 +20,10 @@ The selected global developer directory is Command Line Tools; use
 - The existing pairing is a fresh X25519 exchange authenticated by a shared
   AES key, followed by AES-256-GCM frames. It is not mutual TLS and pairing is
   not a QR flow.
-- The Mac currently stores the pairing key in a mode-0600 file. Phase 1 must
-  migrate it to Keychain before expanding sensitive features.
+- The Mac pairing key now migrates into Keychain; the Android app now wraps its
+  copy with Android Keystore. Mac migration is verified locally. The already
+  paired phone upgrade still needs a live install test before that side is
+  considered verified.
 - The current Android app has `minSdk = 33`; lowering it to 29 would require
   replacing or adding a compatible X25519 implementation and rechecking the
   crypto path.

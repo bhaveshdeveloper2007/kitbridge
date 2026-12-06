@@ -1,0 +1,7 @@
+<resources>
+    <style name="KitbridgeTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:statusBarColor">#0F0F12</item>
+        <item name="android:navigationBarColor">#0F0F12</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

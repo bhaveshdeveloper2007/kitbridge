@@ -5,12 +5,16 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 P=com.harshkit.phonebridge
-KEY="$HOME/Library/Application Support/Kitbridge/key.hex"
-[ -f "$KEY" ] || KEY="$HOME/Library/Application Support/PhoneBridge/key.hex" # before the rename
+KEY_SERVICE=dev.harshkit.kitbridge.pairing
+KEY=$(security find-generic-password -s "$KEY_SERVICE" -a shared-key -w 2>/dev/null || true)
+if [ -z "$KEY" ]; then
+  for KEY_FILE in "$HOME/Library/Application Support/Kitbridge/key.hex" "$HOME/Library/Application Support/PhoneBridge/key.hex"; do
+    if [ -f "$KEY_FILE" ]; then KEY=$(cat "$KEY_FILE"); break; fi
+  done
+fi
 ask() { read -r -p "$1" REPLY </dev/tty; echo "$REPLY"; }
 
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$KEY" ] && break; sleep 0.5; done
-[ -f "$KEY" ] || { echo "Start Kitbridge on the Mac first (it creates the pairing key)."; exit 1; }
+[ -n "$KEY" ] || { echo "Start Kitbridge on the Mac first (it creates the pairing key)."; exit 1; }
 command -v adb >/dev/null || { echo "Needs adb: brew install --cask android-platform-tools"; exit 1; }
 
 # Find the phone; if none, pair over Wi-Fi.
@@ -54,7 +58,7 @@ ok adb shell appops set "$P" RECEIVE_SENSITIVE_NOTIFICATIONS allow          # An
 ok adb shell appops set "$P" RUN_ANY_IN_BACKGROUND allow
 ok adb shell dumpsys deviceidle whitelist +"$P"                             # no battery-saver disconnects
 MAC_IP=$(ipconfig getifaddr en0 || ipconfig getifaddr en1 || true)
-adb shell am start -n "$P/.PairActivity" --es key "$(cat "$KEY")" --es host "$MAC_IP" >/dev/null
+adb shell am start -n "$P/.PairActivity" --es key "$KEY" --es host "$MAC_IP" >/dev/null
 echo "Paired."
 echo "If the phone shows \"Turn on copy to Mac\", tap it and choose Allow."
 echo "Done. Wireless debugging can be turned off for normal syncing, but keep it on for Mac call audio over Wi-Fi."

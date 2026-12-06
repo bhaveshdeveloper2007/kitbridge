@@ -127,7 +127,8 @@ class PairActivity : Activity() {
         Link.ctx = applicationContext
         val key = intent.getStringExtra("key")
         if (key != null && key.matches(Regex("[0-9a-f]{64}"))) {
-            Link.prefs.edit().putString("key", key).putString("host", intent.getStringExtra("host")).putInt("port", 47811).apply()
+            Link.storePairingKey(key)
+            Link.prefs.edit().putString("host", intent.getStringExtra("host")).putInt("port", 47811).apply()
             Link.reconnect()
             Toast.makeText(this, "Paired with Mac", Toast.LENGTH_SHORT).show()
         }
@@ -221,9 +222,6 @@ class MainActivity : KitActivity() {
         Link.ctx = applicationContext
         // A force-stop (reinstall, setup.sh) unbinds the listener; ask Android to bind it again.
         NotificationListenerService.requestRebind(ComponentName(this, BridgeService::class.java))
-        window.statusBarColor = BG
-        window.navigationBarColor = BG
-
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(28), dp(16), dp(40)) }
 
         // Header: date eyebrow, large title, live status pill.
@@ -426,7 +424,6 @@ class HistoryActivity : KitActivity() {
         super.onCreate(b)
         Link.ctx = applicationContext
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) // message/OTP text: keep out of recents previews and screenshots
-        window.statusBarColor = BG; window.navigationBarColor = BG
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(32)) }
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         bar.addView(text("‹ Kitbridge", 17f, BLUE).apply { setPadding(0, dp(8), dp(8), dp(8)); setOnClickListener { finish() } },

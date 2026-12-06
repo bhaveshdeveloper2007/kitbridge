@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import CryptoKit
 import Network
 import UserNotifications
+import Security
 
 // Wire format (same as the phone): u32 big-endian length, then nonce(12) + AES-256-GCM ciphertext + tag(16).
 let maxFrame = 32 * 1024 * 1024
@@ -22,11 +23,39 @@ let dir: URL = {
 let keyFile = dir.appendingPathComponent("key.hex")
 
 func loadKeyHex() -> String {
-    if let s = try? String(contentsOf: keyFile, encoding: .utf8), s.count == 64 { return s }
+    let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: "dev.harshkit.kitbridge.pairing",
+                                kSecAttrAccount as String: "shared-key",
+                                kSecReturnData as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitOne]
+    var result: CFTypeRef?
+    if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+       let data = result as? Data, let value = String(data: data, encoding: .utf8),
+       value.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil { return value }
+
+    // Import an existing installation's key before retiring the old private file.
+    if let legacy = try? String(contentsOf: keyFile, encoding: .utf8),
+       legacy.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil {
+        if saveKeyHexToKeychain(legacy) { try? FileManager.default.removeItem(at: keyFile) }
+        return legacy
+    }
     let hex = SymmetricKey(size: .bits256).withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    FileManager.default.createFile(atPath: keyFile.path, contents: Data(hex.utf8), attributes: [.posixPermissions: 0o600])
+    if !saveKeyHexToKeychain(hex) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: keyFile.path, contents: Data(hex.utf8), attributes: [.posixPermissions: 0o600])
+    }
     return hex
+}
+
+@discardableResult
+func saveKeyHexToKeychain(_ value: String) -> Bool {
+    let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                               kSecAttrService as String: "dev.harshkit.kitbridge.pairing",
+                               kSecAttrAccount as String: "shared-key",
+                               kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                               kSecValueData as String: Data(value.utf8)]
+    let status = SecItemAdd(item as CFDictionary, nil)
+    return status == errSecSuccess || status == errSecDuplicateItem
 }
 
 // A notification is treated as an OTP only if it also mentions a code-ish word.
@@ -1804,6 +1833,8 @@ private final class MovableHostingView<Content: View>: NSHostingView<Content> {
 }
 
 if CommandLine.arguments.dropFirst().first == "--test" {
+    let pairingKey = loadKeyHex()
+    assert(pairingKey.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil)
     assert(findCode("Your OTP is 482913. Do not share") == "482913")
     assert(findCode("G-123456 is your Google verification code") == "123456")
     assert(findCode("Use 734 821 to sign in") == "734821")

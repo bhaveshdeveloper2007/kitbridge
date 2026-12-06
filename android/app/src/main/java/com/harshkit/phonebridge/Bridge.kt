@@ -28,6 +28,8 @@ import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Base64
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -51,6 +53,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
@@ -86,7 +90,54 @@ object Link {
         e.putInt("n_$k", count(k) + 1).apply()
     }
     fun on(k: String) = prefs.getBoolean("master", true) && prefs.getBoolean(k, true)
-    private fun key() = prefs.getString("key", null)?.let { SecretKeySpec(hex(it), "AES") }
+    /** Keep the pairing secret encrypted at rest with a non-exportable Android Keystore key. */
+    @Synchronized fun storePairingKey(value: String) {
+        require(value.matches(Regex("[0-9a-f]{64}")))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, pairingWrappingKey())
+        val encrypted = cipher.iv + cipher.doFinal(hex(value))
+        prefs.edit().putString("key_enc", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .remove("key").apply()
+    }
+
+    @Synchronized private fun key(): SecretKeySpec? {
+        val stored = prefs.getString("key_enc", null)
+        if (stored != null) {
+            return runCatching {
+                val blob = Base64.decode(stored, Base64.NO_WRAP)
+                require(blob.size > 12)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, pairingWrappingKey(), GCMParameterSpec(128, blob, 0, 12))
+                SecretKeySpec(cipher.doFinal(blob, 12, blob.size - 12), "AES")
+            }.getOrNull()
+        }
+        // One-time migration for existing installations. Leave the old preference intact if
+        // Keystore encryption fails so an upgrade never silently unpairs the phone.
+        val legacy = prefs.getString("key", null) ?: return null
+        return runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, pairingWrappingKey())
+            val encrypted = cipher.iv + cipher.doFinal(hex(legacy))
+            prefs.edit().putString("key_enc", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .remove("key").apply()
+            SecretKeySpec(hex(legacy), "AES")
+        }.getOrNull()
+    }
+
+    private fun pairingWrappingKey(): SecretKey {
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey("kitbridge-pairing-wrap", null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder("kitbridge-pairing-wrap",
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build())
+            generateKey()
+        }
+    }
 
     fun start(c: Context) {
         synchronized(this) { if (started) return; started = true }

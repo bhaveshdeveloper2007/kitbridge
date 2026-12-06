@@ -29,6 +29,14 @@ provider and the app's `minSdk` is 33. Keep API 33 as the minimum for this
 increment rather than silently weakening or replacing its pairing crypto to
 match the prompt's API 29 target. Revisit only with a tested crypto provider.
 
+## 2026-12-06: protect the existing pairing key without changing the wire protocol
+
+Store the Mac pairing key in the macOS Keychain and wrap the Android copy with
+a non-exportable Android Keystore AES-GCM key. Import legacy keys once and keep
+the existing X25519/AES-GCM handshake unchanged, so the already-paired phone
+can reconnect after the app update. Test the data-preserving upgrade on a
+physical phone before calling it verified.
+
 ## 2026-12-06: align new UI with supplied PhoneLink mockups
 
 Use the supplied dark palette, mint status color, rose/red destructive actions,
