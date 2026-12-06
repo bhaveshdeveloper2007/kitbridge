@@ -28,6 +28,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -220,6 +221,8 @@ class MainActivity : KitActivity() {
     private lateinit var pill: TextView
     private lateinit var stats: List<TextView>
     private lateinit var perms: LinearLayout
+    private lateinit var macSecurity: TextView
+    private lateinit var macSecurityAction: Button
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         Link.ctx = applicationContext
@@ -259,6 +262,23 @@ class MainActivity : KitActivity() {
             }
         }
         col.addView(tiles, lp(bottom = 26))
+
+        // Security actions for the paired Mac. No Mac password is stored on or sent by the phone.
+        col.addView(text("Security", 22f, Color.WHITE, BOLD), lp(bottom = 8))
+        val security = card().apply { orientation = LinearLayout.VERTICAL }
+        security.addView(text(Link.macName.ifEmpty { "Your Mac" }, 19f, Color.WHITE, BOLD))
+        macSecurity = text("Waiting for Mac status", 15f, GREY).apply { setPadding(0, dp(8), 0, dp(12)) }
+        security.addView(macSecurity)
+        macSecurityAction = Button(this).apply {
+            text = "Lock Mac"
+            minHeight = dp(48)
+            setOnClickListener {
+                Link.queueMacSecurityAction("mac.lockRequest")
+                macSecurity.text = "Requesting a secure lock…"
+            }
+        }
+        security.addView(macSecurityAction, lp())
+        col.addView(security, lp(bottom = 26))
 
         // Settings, grouped iOS-style.
         col.addView(text("Sync", 22f, Color.WHITE, BOLD), lp(bottom = 8))
@@ -340,6 +360,14 @@ class MainActivity : KitActivity() {
         pill.text = label
         pill.background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(color and 0x00FFFFFF or 0x33000000) }
         pill.setTextColor(color)
+
+        macSecurity.text = when (Link.prefs.getString("macLockState", "unknown")) {
+            "locked" -> "Mac is locked"
+            "unlocked" -> "Mac is unlocked"
+            else -> "Waiting for the Mac's first lock status"
+        }
+        Link.prefs.getString("macLockResult", "")?.takeIf { it.isNotBlank() }?.let { macSecurity.text = it }
+        macSecurityAction.isEnabled = Link.connected
 
         listOf("calls", "msgs", "clip").forEachIndexed { i, k ->
             val enabled = if (k == "clip") Link.on("clip_out") || Link.on("clip_in") else Link.on(k)

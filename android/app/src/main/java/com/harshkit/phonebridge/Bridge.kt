@@ -388,6 +388,15 @@ object Link {
         } catch (e: Exception) { reconnect() }
     }
 
+    fun queueMacSecurityAction(action: String) {
+        if (action !in setOf("mac.lockRequest", "mac.unlockConfirm")) return
+        if (connected) send(JSONObject().put("t", action))
+        else {
+            prefs.edit().putString("pendingMacSecurityAction", action).apply()
+            start(ctx)
+        }
+    }
+
     private fun nonce(dir: Byte, counter: Long) =
         ByteArray(12).also { it[0] = dir; java.nio.ByteBuffer.wrap(it, 4, 8).putLong(counter) }
 
@@ -415,7 +424,36 @@ object Link {
     private fun handle(j: JSONObject) {
         when (j.optString("t")) {
             "pong" -> { rttMs = (System.nanoTime() - j.getLong("ts")) / 1_000_000; return }
-            "hello" -> { macName = j.optString("name"); publishShareShortcut(ctx); return }
+            "hello" -> {
+                macName = j.optString("name")
+                publishShareShortcut(ctx)
+                val pending = prefs.getString("pendingMacSecurityAction", null)
+                if (pending in setOf("mac.lockRequest", "mac.unlockConfirm")) {
+                    prefs.edit().remove("pendingMacSecurityAction").apply()
+                    send(JSONObject().put("t", pending))
+                }
+                return
+            }
+            "mac.state" -> {
+                val state = j.optString("state")
+                if (state in setOf("locked", "unlocked")) {
+                    prefs.edit().putString("macLockState", state).putLong("macLockStateAt", j.optLong("at"))
+                        .remove("macLockResult").apply()
+                }
+                return
+            }
+            "mac.unlocked" -> {
+                val at = j.optLong("at", System.currentTimeMillis() / 1000)
+                prefs.edit().putString("macLockState", "unlocked").putLong("macLockStateAt", at)
+                    .putLong("macLastUnlockAt", at).putString("macLockResult", "").apply()
+                MacUnlockAlert.show(ctx, at)
+                return
+            }
+            "mac.lockResult" -> {
+                val message = j.optString("message")
+                prefs.edit().putString("macLockResult", if (j.optBoolean("ok")) "Lock requested" else message).apply()
+                return
+            }
             "callact" -> {
                 val id = j.optString("id"); val what = j.optString("act")
                 val ok = id.isNotEmpty() && what in setOf("answer", "decline", "hangup") && Calls.act(ctx, id, what)
@@ -1235,5 +1273,51 @@ object PhoneCallLog {
         if (payload == lastPayload) return
         lastPayload = payload
         Link.send(JSONObject().put("t", "history").put("kind", "calls").put("source", "phone").put("items", entries))
+    }
+}
+
+/** High-priority unlock alert with confirmation and one-tap remote lock actions. */
+object MacUnlockAlert {
+    private const val CHANNEL = "mac-security"
+    private const val ALERT_ID = 4141
+
+    fun show(context: Context, at: Long) {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java)
+        nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL, "Mac security", android.app.NotificationManager.IMPORTANCE_HIGH))
+        fun action(code: String, title: String, requestCode: Int): Notification.Action {
+            val intent = Intent(context, SecurityActionReceiver::class.java).setAction(code)
+            val pending = android.app.PendingIntent.getBroadcast(context, requestCode, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+            return Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_lock_lock), title, pending).build()
+        }
+        val whenText = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(at * 1000))
+        val notification = Notification.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle("${Link.macName.ifEmpty { "Your Mac" }} was unlocked")
+            .setContentText("$whenText · Kitbridge · Wi-Fi")
+            .setCategory(Notification.CATEGORY_EVENT)
+            .setAutoCancel(true)
+            .addAction(action(SecurityActionReceiver.CONFIRM, "It was me", 4142))
+            .addAction(action(SecurityActionReceiver.LOCK, "Wasn't me, lock", 4143))
+            .build()
+        nm.notify(ALERT_ID, notification)
+    }
+}
+
+class SecurityActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        Link.ctx = context.applicationContext
+        val action = when (intent.action) {
+            CONFIRM -> "mac.unlockConfirm"
+            LOCK -> "mac.lockRequest"
+            else -> return
+        }
+        Link.queueMacSecurityAction(action)
+        context.getSystemService(android.app.NotificationManager::class.java).cancel(4141)
+    }
+
+    companion object {
+        const val CONFIRM = "com.harshkit.phonebridge.SECURITY_CONFIRM"
+        const val LOCK = "com.harshkit.phonebridge.SECURITY_LOCK"
     }
 }

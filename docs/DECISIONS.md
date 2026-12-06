@@ -13,8 +13,9 @@ this change.
 
 - Keep cellular call audio as an experimental, device-dependent feature; do not
   make audio routing mandatory to use call controls.
-- Do not claim Mac lock/unlock detection until each action is verified on the
-  current OS with immediate password-on-wake enabled.
+- Implement an experimental encrypted Mac lock/unlock flow using the observed
+  system notification names and `SACLockScreenImmediate`; label it unverified
+  because the API is private and the end-to-end path has not been exercised.
 - Build camera and microphone integration as signed system extensions; never
   present a preview or mock waveform as a registered system device.
 - Keep remote Mac unlock disabled until the Bluetooth HID path and its security

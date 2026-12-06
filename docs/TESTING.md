@@ -11,15 +11,17 @@
 - [x] Mac app bundle: `SKIP_INSTALL=1 SKIP_TESTS=1 ./build.sh` → app compiled and signed without restarting the installed app; running the bundled executable with `--test` → `ok`.
 - [x] Mac pairing-key migration: the Swift logic check returned `ok`; the key was readable from the expected Keychain service, was 64 hex characters, and the legacy file was removed only after the Keychain item existed.
 - [x] Android debug build: `./gradlew assembleDebug` with JDK 17 and the installed Android SDK → `BUILD SUCCESSFUL`. The build's first run needed `ANDROID_HOME` and the JDK 17 path set explicitly.
+- [x] Current Mac app build: `SKIP_INSTALL=1 SKIP_TESTS=1 ./build.sh` → signed app bundle built without restarting the installed app.
+- [x] Current Mac logic check: bundled executable `--test` → `ok`.
+- [x] Current Android debug build after security UI/notification changes: `./gradlew assembleDebug` → `BUILD SUCCESSFUL`.
 - [ ] **Needs human test:** upgrade the already paired phone, confirm its key is migrated into Android Keystore, then reconnect without re-pairing.
 - [x] Camera Extension template is present in the installed Xcode templates.
 - [ ] **Needs human test:** place a real carrier call, answer/end from Mac, and
   verify both directions of wireless call audio with the phone not connected
   by USB. Repeat on an unsupported app/device to confirm graceful fallback.
-- [ ] **Needs human test:** enable “require password immediately”, request Mac
-  lock from Android, and confirm the screen locks and requires authentication.
-- [ ] **Needs human test:** lock and unlock the Mac while Kitbridge is running;
-  confirm exactly one unlock event reaches the phone within three seconds.
+- [ ] **Needs human test:** on the Mac, enable immediate password requirement; with Kitbridge connected, tap **Lock Mac** on Android and confirm it locks and requires authentication. Confirm Android shows success only after Mac reports the result.
+- [ ] **Needs human test:** with Kitbridge connected and Android notifications allowed, lock and unlock the Mac; confirm one high-priority Android alert appears within three seconds with both actions. Tap **It was me**, then repeat and tap **Wasn't me, lock**; verify the Mac locks.
+- [ ] **Needs human test:** repeat unlock while Android is disconnected, reconnect, and record whether an alert is missed. Current prototype does not queue unlock events while offline.
 - [ ] **Needs human test:** install/approve a signed Core Media I/O extension,
   then select its camera in QuickTime or FaceTime.
 - [ ] **Needs human test:** install/approve a signed AudioDriverKit device and

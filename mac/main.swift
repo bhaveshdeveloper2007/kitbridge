@@ -8,6 +8,7 @@ import CryptoKit
 import Network
 import UserNotifications
 import Security
+import Darwin
 
 // Wire format (same as the phone): u32 big-endian length, then nonce(12) + AES-256-GCM ciphertext + tag(16).
 let maxFrame = 32 * 1024 * 1024
@@ -56,6 +57,25 @@ func saveKeyHexToKeychain(_ value: String) -> Bool {
                                kSecValueData as String: Data(value.utf8)]
     let status = SecItemAdd(item as CFDictionary, nil)
     return status == errSecSuccess || status == errSecDuplicateItem
+}
+
+/// Apple's login framework is private and may change. Check both entry points and the
+/// system's lock-enabled setting every time instead of claiming a lock succeeded blindly.
+private let loginFramework = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/A/login", RTLD_LAZY | RTLD_LOCAL)
+func requestImmediateMacLock() -> (Bool, String) {
+    guard let loginFramework,
+          let enabledSymbol = dlsym(loginFramework, "SACScreenLockEnabled"),
+          let lockSymbol = dlsym(loginFramework, "SACLockScreenImmediate") else {
+        return (false, "This macOS version does not expose the screen-lock service")
+    }
+    typealias Enabled = @convention(c) () -> UInt8
+    typealias Lock = @convention(c) () -> Int32
+    guard unsafeBitCast(enabledSymbol, to: Enabled.self)() != 0 else {
+        return (false, "Turn on a password for the Mac Lock Screen before using remote lock")
+    }
+    let result = unsafeBitCast(lockSymbol, to: Lock.self)()
+    guard result == 0 else { return (false, "macOS rejected the lock request (\(result))") }
+    return (true, "Lock requested")
 }
 
 // A notification is treated as an OTP only if it also mentions a code-ish word.
@@ -846,6 +866,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     var conn: Session? // the live phone; set only once it has sent a valid session frame
     var phone = ""
     var phoneVersion = ""
+    private var observedMacLockState: String?
     var battery: Int? = nil, charging = false
     let call = CallModel()
     private let phoneContactsFile = dir.appendingPathComponent("phone-contacts.json")
@@ -909,6 +930,14 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         center.setNotificationCategories([UNNotificationCategory(identifier: "reply", actions: [reply], intentIdentifiers: [], options: [])])
         center.requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in self?.checkAlerts() }
 
+        let distributed = DistributedNotificationCenter.default()
+        distributed.addObserver(self, selector: #selector(macScreenLocked(_:)),
+                                name: Notification.Name("com.apple.screenIsLocked"), object: nil,
+                                suspensionBehavior: .deliverImmediately)
+        distributed.addObserver(self, selector: #selector(macScreenUnlocked(_:)),
+                                name: Notification.Name("com.apple.screenIsUnlocked"), object: nil,
+                                suspensionBehavior: .deliverImmediately)
+
         let p = NWParameters.tcp
         (p.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
         listener = try! NWListener(using: p, on: 47811) // fixed port: the phone can reconnect without discovery
@@ -955,6 +984,27 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         if flag { return false }
         DispatchQueue.main.async { [weak self] in self?.showMainWindow() }
         return true
+    }
+
+    @objc private func macScreenLocked(_ notification: Notification) {
+        observedMacLockState = "locked"
+        UserDefaults.standard.set("locked", forKey: "lastObservedMacLockState")
+        log("Mac screen locked")
+        send(["t": "mac.state", "state": "locked", "at": Date().timeIntervalSince1970])
+    }
+
+    @objc private func macScreenUnlocked(_ notification: Notification) {
+        observedMacLockState = "unlocked"
+        UserDefaults.standard.set("unlocked", forKey: "lastObservedMacLockState")
+        let at = Date().timeIntervalSince1970
+        log("Mac screen unlocked")
+        send(["t": "mac.unlocked", "at": at, "method": "unknown"])
+    }
+
+    private func handleMacLockRequest() {
+        let (ok, message) = requestImmediateMacLock()
+        log("remote Mac lock request: \(message)")
+        send(["t": "mac.lockResult", "ok": ok, "message": message])
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -1698,7 +1748,12 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         case "hello":
             phone = j["name"] as? String ?? "Phone"; phoneVersion = j["version"] as? String ?? "older than 1.4"
             log("phone hello: \(phone), Kitbridge \(phoneVersion)")
+            if let observedMacLockState { send(["t": "mac.state", "state": observedMacLockState, "at": Date().timeIntervalSince1970]) }
             refresh()
+        case "mac.lockRequest":
+            handleMacLockRequest()
+        case "mac.unlockConfirm":
+            log("phone confirmed Mac unlock was expected")
         case "diag":
             let f = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Kitbridge-phone.log")
             let state = (j["state"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .prettyPrinted]) }
