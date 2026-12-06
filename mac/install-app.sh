@@ -1,6 +1,6 @@
 #!/bin/bash
-# Installs a built Kitbridge.app to /Applications and keeps it running:
-# launchd starts it at login and restarts it after a crash; Quit (clean exit) keeps it closed.
+# Installs a built Kitbridge.app to /Applications and starts it at login.
+# Do not restart after crashes: repeated relaunches can trigger macOS window-restoration alerts.
 set -euo pipefail
 APP="${1:?usage: install-app.sh path/to/Kitbridge.app}"
 LA="$HOME/Library/LaunchAgents/com.harshkit.kitbridge.plist"
@@ -19,7 +19,6 @@ cat > "$LA" <<AGENT
   <key>Label</key><string>com.harshkit.kitbridge</string>
   <key>ProgramArguments</key><array><string>/Applications/Kitbridge.app/Contents/MacOS/Kitbridge</string></array>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 AGENT

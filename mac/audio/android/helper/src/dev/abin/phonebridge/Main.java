@@ -45,8 +45,14 @@ public final class Main {
             case "tone":
                 Diagnostics.tone(args.length > 1 ? Integer.parseInt(args[1]) : 8);
                 break;
+            case "route":
+                if (args.length < 2 || !(args[1].equals("speaker") || args[1].equals("earpiece"))) {
+                    throw new IllegalArgumentException("usage: route speaker|earpiece");
+                }
+                CallAudio.selectPhoneRoute(args[1]);
+                break;
             default:
-                throw new IllegalArgumentException("usage: serve | info | tone");
+                throw new IllegalArgumentException("usage: serve | info | tone | route speaker|earpiece");
         }
     }
 }

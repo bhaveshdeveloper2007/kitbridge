@@ -244,6 +244,7 @@ private struct KitbridgeDashboard: View {
     let call: CallModel
     let onSync: () -> Void
     let onAudio: () -> Void
+    let onRoute: (String) -> Void
     let onClipboard: () -> Void
     let onNumber: (String) -> Void
     let onContactCall: (PhoneContactEntry) -> Void
@@ -571,7 +572,7 @@ private struct KitbridgeDashboard: View {
                 Label(model.mutePhoneMicForMacAudio ? "Phone mic muted while Mac audio is active" : "Phone mic stays on during Mac audio",
                       systemImage: model.mutePhoneMicForMacAudio ? "mic.slash" : "mic").frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(KitbridgeActionStyle(tint: model.mutePhoneMicForMacAudio ? .orange : .gray))
-            Text("This reduces echo from the phone’s microphone. The phone may still play call audio through its earpiece; Android controls that route.")
+            Text("Choose Kitbridge / Mac to use this Mac’s microphone and speakers, or switch call audio back to the phone earpiece or speaker while the call is active.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("Device").font(.headline).foregroundStyle(.secondary)
             HStack { Label("\(model.phone.ifEmpty("Phone"))", systemImage: "iphone"); Spacer(); Text(model.connected ? "Connected" : "Offline").foregroundStyle(model.connected ? .mint : .secondary) }
@@ -592,9 +593,15 @@ private struct KitbridgeDashboard: View {
             Text(call.state == "ringing" ? "Incoming call · \(call.callerNumber)" : call.state == "dialing" ? "Calling… · Connected via \(model.phone.ifEmpty("phone"))" : "\(call.audioLive ? call.since.map { callDuration($0, now: timeNow) } ?? "00:00" : "Connecting audio…") · Connected via \(model.phone.ifEmpty("phone"))")
                 .font(.subheadline).foregroundStyle(.secondary)
             if call.audioLive { AudioWaveform(level: CGFloat(call.audioLevel)).frame(width: 240, height: 48) }
-            HStack(spacing: 20) {
-                callControl(model.audioEnabled ? "waveform" : "waveform.slash", title: model.audioEnabled ? "Mac audio" : "Audio off", selected: model.audioEnabled) { onAudio() }
-            }.padding(.top, 12)
+            Menu {
+                routeItem("mac", title: "Kitbridge / Mac", icon: "laptopcomputer.and.iphone")
+                routeItem("earpiece", title: "Phone earpiece", icon: "iphone.gen3")
+                routeItem("speaker", title: "Phone speaker", icon: "speaker.wave.2")
+            } label: {
+                Label(routeTitle(model.audioRoute), systemImage: routeIcon(model.audioRoute))
+                    .frame(minWidth: 170).padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(.white.opacity(0.09), in: Capsule())
+            }.menuStyle(.borderlessButton).padding(.top, 8)
             if call.state == "ringing" {
                 HStack(spacing: 30) {
                     Button { onCallAction("decline") } label: { Image(systemName: "phone.down.fill").frame(width: 58, height: 58).foregroundStyle(.white).background(.red, in: Circle()) }
@@ -610,6 +617,21 @@ private struct KitbridgeDashboard: View {
             Spacer()
         }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(25)
             .onReceive(clock) { timeNow = $0 }
+    }
+
+    private func routeItem(_ route: String, title: String, icon: String) -> some View {
+        Button { onRoute(route) } label: {
+            if model.audioRoute == route { Label(title, systemImage: "checkmark") }
+            else { Label(title, systemImage: icon) }
+        }
+    }
+
+    private func routeTitle(_ route: String) -> String {
+        switch route { case "speaker": return "Phone speaker"; case "earpiece": return "Phone earpiece"; default: return "Kitbridge / Mac" }
+    }
+
+    private func routeIcon(_ route: String) -> String {
+        switch route { case "speaker": return "speaker.wave.2"; case "earpiece": return "iphone.gen3"; default: return "laptopcomputer.and.iphone" }
     }
 
     private func callControl(_ icon: String, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -721,6 +743,7 @@ private final class DashboardModel: ObservableObject {
     @Published var charging = false
     @Published var contacts: [PhoneContactEntry] = []
     @Published var audioEnabled = true
+    @Published var audioRoute = "mac"
     @Published var macMicMuted = false
     @Published var clipboardEnabled = true
     @Published var mutePhoneMicForMacAudio = true
@@ -736,6 +759,7 @@ private struct CallView: View {
     @ObservedObject var dashboard: DashboardModel
     var act: (String) -> Void
     var toggleMic: () -> Void
+    var setRoute: (String) -> Void
     @State private var now = Date()
     @State private var pulse = false
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -768,10 +792,21 @@ private struct CallView: View {
                 }
             }
             Spacer(minLength: 6)
-            if m.state == "active" && m.audioLive {
-                AudioWaveform(level: CGFloat(m.audioLevel)).frame(width: 72, height: 34)
-                round(m.macMicMuted ? "mic.slash.fill" : "mic.fill", m.macMicMuted ? .gray : .white,
-                      m.macMicMuted ? "Unmute Mac microphone" : "Mute Mac microphone") { toggleMic() }
+            if m.state == "active" {
+                if m.audioLive { AudioWaveform(level: CGFloat(m.audioLevel)).frame(width: 72, height: 34) }
+                Menu {
+                    Button("Kitbridge / Mac") { setRoute("mac") }
+                    Button("Phone earpiece") { setRoute("earpiece") }
+                    Button("Phone speaker") { setRoute("speaker") }
+                } label: {
+                    Image(systemName: dashboard.audioRoute == "mac" ? "laptopcomputer.and.iphone" : dashboard.audioRoute == "speaker" ? "speaker.wave.2" : "iphone.gen3")
+                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: 36, height: 36).background(Color.white.opacity(0.14), in: Circle())
+                }.menuStyle(.borderlessButton).help("Call audio route")
+                if dashboard.audioRoute == "mac" {
+                    round(m.macMicMuted ? "mic.slash.fill" : "mic.fill", m.macMicMuted ? .gray : .white,
+                          m.macMicMuted ? "Unmute Mac microphone" : "Mute Mac microphone") { toggleMic() }
+                }
             }
             if m.state == "ringing" {
                 if m.can.contains("decline") { round("phone.down.fill", .red, "Decline") { act("decline") } }
@@ -1010,7 +1045,17 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        log("main window closed by AppKit")
         mainWindow = nil
+    }
+
+    /// The red close control hides the dashboard but leaves its SwiftUI tree alive. This app is
+    /// menu-bar resident, so closing its only document window should not tear down and recreate
+    /// the hosting view or ask macOS to restore it after a crash.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender === mainWindow else { return true }
+        sender.orderOut(nil)
+        return false
     }
 
     func showMainWindow() {
@@ -1023,12 +1068,15 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Kitbridge"
         window.identifier = NSUserInterfaceItemIdentifier("kitbridge.main")
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
         window.delegate = self
         window.minSize = NSSize(width: 780, height: 600)
         window.contentView = NSHostingView(rootView: KitbridgeDashboard(
             model: dashboard, call: call,
             onSync: { [weak self] in self?.syncPhoneContacts() },
             onAudio: { [weak self] in self?.toggleCallAudio() },
+            onRoute: { [weak self] route in self?.setCallAudioRoute(route) },
             onClipboard: { [weak self] in self?.toggleClip() },
             onNumber: { [weak self] number in self?.placeNumberFromPad(number) },
             onContactCall: { [weak self] entry in self?.confirmContactDial(entry.dial, name: entry.name) },
@@ -1382,7 +1430,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         p.isMovableByWindowBackground = true
         let v = MovableHostingView(rootView: CallView(m: call, dashboard: dashboard,
                                                  act: { [weak self] a in self?.callAct(a) },
-                                                 toggleMic: { [weak self] in self?.toggleMacMic() }))
+                                                 toggleMic: { [weak self] in self?.toggleMacMic() },
+                                                 setRoute: { [weak self] route in self?.setCallAudioRoute(route) }))
         v.movesWindowWithMouseDown = true
         p.contentView = v
         let size = v.fittingSize
@@ -1415,6 +1464,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     /// End a Mac-initiated call without requiring a new phone app build. ADB's end-call key
     /// is sent only when exactly one authorized Android device is connected.
     private func runADBOnConnectedPhone(_ args: [String], completion: @escaping (Bool, String) -> Void) {
+        let preferredSerial = phoneADBAddress
         DispatchQueue.global(qos: .userInitiated).async {
             let candidates = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb", "/opt/homebrew/share/android-commandlinetools/platform-tools/adb"]
             guard let adb = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
@@ -1432,8 +1482,12 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                 let fields = line.split(whereSeparator: \.isWhitespace)
                 return fields.count > 1 && fields[1] == "device" ? String(fields[0]) : nil
             }
-            guard status == 0, devices.count == 1 else { return DispatchQueue.main.async { completion(false, "") } }
-            let (result, output) = run(["-s", devices[0]] + args)
+            let serial: String?
+            if let preferred = preferredSerial, devices.contains(preferred) { serial = preferred }
+            else if devices.count == 1 { serial = devices[0] }
+            else { serial = nil }
+            guard status == 0, let serial else { return DispatchQueue.main.async { completion(false, "") } }
+            let (result, output) = run(["-s", serial] + args)
             DispatchQueue.main.async { completion(result == 0, output) }
         }
     }
@@ -1457,13 +1511,42 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                                              completionHandler: { [weak self] in if self?.callPanel == nil { p.orderOut(nil) } })
     }
 
-    var callAudioEnabled: Bool { UserDefaults.standard.object(forKey: "macCallAudio") as? Bool ?? true }
+    var callAudioRoute: String {
+        if let route = UserDefaults.standard.string(forKey: "callAudioRoute"), ["mac", "earpiece", "speaker"].contains(route) { return route }
+        return (UserDefaults.standard.object(forKey: "macCallAudio") as? Bool ?? true) ? "mac" : "earpiece"
+    }
+    var callAudioEnabled: Bool { callAudioRoute == "mac" }
     var macMicMuted: Bool { UserDefaults.standard.object(forKey: "macMicMuted") as? Bool ?? false }
 
     @objc func toggleCallAudio() {
-        let enabled = !callAudioEnabled
-        UserDefaults.standard.set(enabled, forKey: "macCallAudio")
-        if enabled, callPanel != nil, call.state == "active" { startCallAudio() } else if !enabled { stopCallAudio() }
+        setCallAudioRoute(callAudioEnabled ? "earpiece" : "mac")
+    }
+
+    func setCallAudioRoute(_ route: String) {
+        guard ["mac", "earpiece", "speaker"].contains(route) else { return }
+        UserDefaults.standard.set(route, forKey: "callAudioRoute")
+        UserDefaults.standard.set(route == "mac", forKey: "macCallAudio")
+        dashboard.audioRoute = route
+        dashboard.audioEnabled = route == "mac"
+        if route == "mac" {
+            if callPanel != nil && call.state == "active" { startCallAudio() }
+            call.audioStatus = call.state == "active" ? "Connecting Mac audio…" : "Mac audio selected"
+            refresh()
+            return
+        }
+        call.audioLive = false
+        call.audioLevel = 0
+        call.audioStatus = route == "speaker" ? "Switching to phone speaker…" : "Switching to phone earpiece…"
+        let applyPhoneRoute = { [weak self] in
+            guard let self, self.call.state == "active" else { return }
+            let mode = route == "speaker" ? "speaker" : "earpiece"
+            self.runADBOnConnectedPhone(["shell", "CLASSPATH=/data/local/tmp/phonebridge-helper.jar app_process / dev.abin.phonebridge.Main route \(mode)"]) { ok, _ in
+                guard self.callAudioRoute == route else { return }
+                self.call.audioStatus = ok ? (route == "speaker" ? "Phone audio · speaker" : "Phone audio · earpiece") : "Couldn't change the phone audio route; choose it on the phone"
+                self.refresh()
+            }
+        }
+        stopCallAudio(completion: applyPhoneRoute)
         refresh()
     }
 
@@ -1548,8 +1631,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         refresh()
     }
 
-    func stopCallAudio() {
-        guard let process = audioProcess else { return }
+    func stopCallAudio(completion: (() -> Void)? = nil) {
+        guard let process = audioProcess else { completion?(); return }
         audioProcess = nil
         call.audioStatus = ""
         if let input = audioInput {
@@ -1561,6 +1644,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             let limit = Date().addingTimeInterval(3)
             while process.isRunning && Date() < limit { Thread.sleep(forTimeInterval: 0.05) }
             if process.isRunning { process.terminate() }
+            DispatchQueue.main.async { completion?() }
         }
     }
 

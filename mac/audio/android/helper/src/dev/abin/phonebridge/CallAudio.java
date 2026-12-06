@@ -22,6 +22,46 @@ final class CallAudio {
     private CallAudio() {
     }
 
+    static final class RouteState {
+        final int voiceVolume;
+        final boolean speakerphone;
+        RouteState(int voiceVolume, boolean speakerphone) {
+            this.voiceVolume = voiceVolume;
+            this.speakerphone = speakerphone;
+        }
+    }
+
+    /** Keep the handset quiet while call audio is being carried by Kitbridge on the Mac. */
+    static RouteState beginMacRoute() throws Exception {
+        AudioManager audio = ShellRuntime.install().getSystemService(AudioManager.class);
+        RouteState previous = new RouteState(audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL),
+                audio.isSpeakerphoneOn());
+        audio.setSpeakerphoneOn(false);
+        audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0);
+        return previous;
+    }
+
+    /** Restore the user's handset route and call volume when switching away from Mac audio. */
+    static void restorePhoneRoute(RouteState previous) throws Exception {
+        AudioManager audio = ShellRuntime.install().getSystemService(AudioManager.class);
+        audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, previous.voiceVolume, 0);
+        audio.setSpeakerphoneOn(previous.speakerphone);
+    }
+
+    /** Select the handset receiver or loudspeaker for a normal phone-side call. */
+    static void selectPhoneRoute(String route) throws Exception {
+        AudioManager audio = ShellRuntime.install().getSystemService(AudioManager.class);
+        boolean speaker = "speaker".equals(route);
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            int type = speaker ? android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    : android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
+            for (android.media.AudioDeviceInfo device : audio.getAvailableCommunicationDevices()) {
+                if (device.getType() == type && audio.setCommunicationDevice(device)) return;
+            }
+        }
+        audio.setSpeakerphoneOn(speaker);
+    }
+
     static AudioRecord openDownlink() throws Exception {
         AudioFormat format = new AudioFormat.Builder()
                 .setSampleRate(Protocol.SAMPLE_RATE)

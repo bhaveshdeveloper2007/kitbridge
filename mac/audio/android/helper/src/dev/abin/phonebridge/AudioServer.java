@@ -174,14 +174,16 @@ final class AudioServer {
         private final Downlink downlink;
         private final int prefillFrames;
         private final Boolean micWasMuted;
+        private final CallAudio.RouteState phoneRoute;
         private AudioTrack track;
         private long frames;
         private boolean closed;
 
-        private LiveCall(Protocol.Channel channel, int prebufferMs, Boolean micWasMuted) {
+        private LiveCall(Protocol.Channel channel, int prebufferMs, Boolean micWasMuted, CallAudio.RouteState phoneRoute) {
             this.downlink = new Downlink(channel);
             this.prefillFrames = Math.max(1, prebufferMs / Protocol.FRAME_MS);
             this.micWasMuted = micWasMuted;
+            this.phoneRoute = phoneRoute;
             try {
                 track = CallAudio.openUplink(Math.max(Protocol.FRAME_BYTES * 6,
                         prefillFrames * Protocol.FRAME_BYTES * 2));
@@ -192,6 +194,12 @@ final class AudioServer {
 
         static LiveCall open(Protocol.Channel channel, int prebufferMs, boolean muteMic) {
             Boolean micWasMuted = null;
+            CallAudio.RouteState phoneRoute = null;
+            try {
+                phoneRoute = CallAudio.beginMacRoute();
+            } catch (Exception error) {
+                sendQuietly(channel, Protocol.ERROR, "phone route: " + describe(error));
+            }
             if (muteMic) {
                 try {
                     micWasMuted = CallAudio.setPhoneMicMuted(true);
@@ -199,7 +207,7 @@ final class AudioServer {
                     sendQuietly(channel, Protocol.ERROR, "mute: " + describe(error));
                 }
             }
-            LiveCall call = new LiveCall(channel, prebufferMs, micWasMuted);
+            LiveCall call = new LiveCall(channel, prebufferMs, micWasMuted, phoneRoute);
             call.downlink.start();
             return call;
         }
@@ -233,6 +241,13 @@ final class AudioServer {
                     CallAudio.setPhoneMicMuted(micWasMuted);
                 } catch (Exception error) {
                     System.out.println("ERROR restoring the phone microphone: " + describe(error));
+                }
+            }
+            if (phoneRoute != null) {
+                try {
+                    CallAudio.restorePhoneRoute(phoneRoute);
+                } catch (Exception error) {
+                    System.out.println("ERROR restoring phone audio route: " + describe(error));
                 }
             }
         }
