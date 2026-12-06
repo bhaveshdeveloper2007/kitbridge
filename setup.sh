@@ -59,6 +59,11 @@ ok adb shell appops set "$P" RUN_ANY_IN_BACKGROUND allow
 ok adb shell dumpsys deviceidle whitelist +"$P"                             # no battery-saver disconnects
 MAC_IP=$(ipconfig getifaddr en0 || ipconfig getifaddr en1 || true)
 adb shell am start -n "$P/.PairActivity" --es key "$KEY" --es host "$MAC_IP" >/dev/null
+if adb reverse tcp:47812 tcp:47811 >/dev/null 2>&1; then
+  echo "USB fallback ready (ADB reverse tcp:47812 → Mac tcp:47811)."
+else
+  echo "USB fallback unavailable for this ADB connection; Wi-Fi remains available."
+fi
 echo "Paired."
 echo "If the phone shows \"Turn on copy to Mac\", tap it and choose Allow."
 echo "Done. Wireless debugging can be turned off for normal syncing, but keep it on for Mac call audio over Wi-Fi."

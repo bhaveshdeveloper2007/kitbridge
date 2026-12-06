@@ -45,3 +45,10 @@ sidebar navigation, and 44 px minimum interactive controls for any new screens.
 Existing app labels and navigation should remain understandable to users during
 the transition.
 
+## 2026-12-06: keep local-network transport and add a wired fallback
+
+Keep the existing encrypted TCP session for Wi-Fi. For a USB cable, use ADB's
+reverse-tcp tunnel to the same Mac listener, and try it after the normal Wi-Fi
+address. Expire queued Mac security actions after 60 seconds so a delayed
+reconnect cannot unexpectedly lock the Mac in response to an old tap.
+

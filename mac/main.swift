@@ -947,6 +947,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             // refused, so a flood can't lock the real phone out.
             if pending.count >= 8 { drop(pending[0]) }
             let s = Session(c)
+            log("TCP connection from \(c.endpoint)")
             pending.append(s)
             c.start(queue: .main); read(s)
             // Strangers get 5 s to complete the handshake, then they're gone.
@@ -1650,7 +1651,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             let n = Int(d.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
             guard (28...(s.authed ? maxFrame : 1024)).contains(n) else { return drop(s) } // unauthenticated: tiny frames only
             s.c.receive(minimumIncompleteLength: n, maximumLength: n) { [unowned self] body, _, _, _ in
-                guard let body, body.count == n, frame(s, body) else { return drop(s) }
+                guard let body, body.count == n else { log("incomplete TCP frame"); return drop(s) }
+                guard frame(s, body) else { log("rejected encrypted frame from \(s.c.endpoint)"); return drop(s) }
                 read(s)
             }
         }

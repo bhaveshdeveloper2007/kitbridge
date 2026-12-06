@@ -156,10 +156,21 @@ object Link {
                     if (key() == null) { status = "Not paired — run setup.sh on the Mac"; nap(3000); continue }
                     if (!prefs.getBoolean("master", true)) { status = "Bridge off"; nap(2000); continue }
                     val h = prefs.getString("host", null)
-                    if (h != null) runCatching { connect(h, PORT); wait = 2000L } // returns when the link ends
+                    if (h != null) try {
+                        connect(h, PORT); wait = 2000L // returns when the link ends
+                    } catch (e: Exception) {
+                        android.util.Log.w("Kitbridge", "Mac connection to $h failed: ${e.javaClass.simpleName}: ${e.message}")
+                    }
+                    // Optional ADB reverse tunnel: USB debugging maps this loopback port to the Mac listener.
+                    try {
+                        connect("127.0.0.1", USB_PORT); wait = 2000L
+                    } catch (e: Exception) {
+                        android.util.Log.d("Kitbridge", "USB tunnel unavailable: ${e.javaClass.simpleName}")
+                    }
                     status = "Looking for Mac…"
                     // Ask the Wi-Fi "where's my Mac?" (answers in milliseconds), then Bonjour as a fallback.
                     val found = findByBroadcast() ?: runCatching { discover().first }.getOrNull()
+                    if (found != null) android.util.Log.i("Kitbridge", "Verified Mac discovery at $found")
                     if (found != null && found != h) { prefs.edit().putString("host", found).apply(); continue }
                     status = "Looking for Mac… (not on this Wi-Fi?)"
                 } catch (e: Exception) {
@@ -172,6 +183,7 @@ object Link {
     }
 
     const val PORT = 47811
+    private const val USB_PORT = 47812
 
     /** "Phone Diagnostics" from the Mac menu: Kitbridge's own log lines plus permission states. Never other apps' logs. */
     private fun diagnostics(): JSONObject {
@@ -392,7 +404,8 @@ object Link {
         if (action !in setOf("mac.lockRequest", "mac.unlockConfirm")) return
         if (connected) send(JSONObject().put("t", action))
         else {
-            prefs.edit().putString("pendingMacSecurityAction", action).apply()
+            prefs.edit().putString("pendingMacSecurityAction", action)
+                .putLong("pendingMacSecurityActionAt", System.currentTimeMillis()).apply()
             start(ctx)
         }
     }
@@ -429,8 +442,10 @@ object Link {
                 publishShareShortcut(ctx)
                 val pending = prefs.getString("pendingMacSecurityAction", null)
                 if (pending in setOf("mac.lockRequest", "mac.unlockConfirm")) {
-                    prefs.edit().remove("pendingMacSecurityAction").apply()
-                    send(JSONObject().put("t", pending))
+                    val queuedAt = prefs.getLong("pendingMacSecurityActionAt", 0L)
+                    val stillFresh = System.currentTimeMillis() - queuedAt in 0..60_000
+                    prefs.edit().remove("pendingMacSecurityAction").remove("pendingMacSecurityActionAt").apply()
+                    if (stillFresh) send(JSONObject().put("t", pending))
                 }
                 return
             }

@@ -32,9 +32,9 @@ On your Mac:
 curl -fsSL https://raw.githubusercontent.com/bhaveshdeveloper2007/kitbridge/main/install.sh | bash
 ```
 
-It installs the Mac app (menu bar, starts at login), then pairs your phone over Wi-Fi. On the phone you'll need **Settings → Developer options → Wireless debugging → Pair device with pairing code** once. The installer asks for the code shown there. After that, there's nothing to run: both sides connect on their own whenever they're on the same Wi-Fi.
+It installs the Mac app (menu bar, starts at login), then pairs your phone. Use **Settings → Developer options → Wireless debugging → Pair device with pairing code** once, or connect the phone by USB and run `setup.sh`. With USB debugging enabled, setup also creates an ADB reverse tunnel so the app can connect over the cable when Wi-Fi is unavailable. Leave the cable connected to keep that fallback active.
 
-**Requirements:** a Mac on macOS 14 or later and an Android phone on Android 13 or later. Both need the same Wi-Fi for Kitbridge. Wireless call audio uses Android's authorized wireless debugging connection and requires a phone that supports Android call-audio redirection; an initial USB cable is not required when wireless debugging is available.
+**Requirements:** a Mac on macOS 14 or later and an Android phone on Android 13 or later. For normal use, put both devices on the same Wi-Fi; USB ADB reverse is a fallback when the cable is attached and setup has run. Wireless call audio uses Android's authorized wireless debugging connection and requires a phone that supports Android call-audio redirection.
 
 Install the Android app directly from the [latest Kitbridge release](https://github.com/bhaveshdeveloper2007/kitbridge/releases/latest/download/Kitbridge.apk). The release also contains the Mac app and the checksums used by the installer.
 

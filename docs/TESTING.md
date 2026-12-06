@@ -14,6 +14,8 @@
 - [x] Current Mac app build: `SKIP_INSTALL=1 SKIP_TESTS=1 ./build.sh` → signed app bundle built without restarting the installed app.
 - [x] Current Mac logic check: bundled executable `--test` → `ok`.
 - [x] Current Android debug build after security UI/notification changes: `./gradlew assembleDebug` → `BUILD SUCCESSFUL`.
+- [x] Physical Wi-Fi reconnect on V2437: re-paired over USB with the Mac's current Keychain key; Mac log recorded an authenticated phone hello (`V2437`, Kitbridge 1.5.10) from `192.168.1.15`, and the phone received 676 contacts. The connection failure was resolved by re-pairing.
+- [x] USB fallback on V2437: `setup.sh` reported `ADB reverse tcp:47812 → Mac tcp:47811`; after disabling phone Wi-Fi with USB attached, Mac log recorded an authenticated `V2437`, Kitbridge 1.5.11 hello from `127.0.0.1`. Wi-Fi was restored afterward.
 - [ ] **Needs human test:** upgrade the already paired phone, confirm its key is migrated into Android Keystore, then reconnect without re-pairing.
 - [x] Camera Extension template is present in the installed Xcode templates.
 - [ ] **Needs human test:** place a real carrier call, answer/end from Mac, and
