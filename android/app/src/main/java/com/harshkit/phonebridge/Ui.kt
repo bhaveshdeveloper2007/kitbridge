@@ -127,10 +127,13 @@ class PairActivity : Activity() {
         Link.ctx = applicationContext
         val key = intent.getStringExtra("key")
         if (key != null && key.matches(Regex("[0-9a-f]{64}"))) {
-            Link.storePairingKey(key)
-            Link.prefs.edit().putString("host", intent.getStringExtra("host")).putInt("port", 47811).apply()
-            Link.reconnect()
-            Toast.makeText(this, "Paired with Mac", Toast.LENGTH_SHORT).show()
+            if (Link.storePairingKey(key)) {
+                Link.prefs.edit().putString("host", intent.getStringExtra("host")).putInt("port", 47811).apply()
+                Link.reconnect()
+                Toast.makeText(this, "Paired with Mac", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Secure pairing storage is unavailable. Update Android and try again.", Toast.LENGTH_LONG).show()
+            }
         }
         startActivity(Intent(this, MainActivity::class.java))
         finish()

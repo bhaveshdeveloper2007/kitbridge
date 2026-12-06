@@ -91,14 +91,14 @@ object Link {
     }
     fun on(k: String) = prefs.getBoolean("master", true) && prefs.getBoolean(k, true)
     /** Keep the pairing secret encrypted at rest with a non-exportable Android Keystore key. */
-    @Synchronized fun storePairingKey(value: String) {
+    @Synchronized fun storePairingKey(value: String): Boolean = runCatching {
         require(value.matches(Regex("[0-9a-f]{64}")))
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, pairingWrappingKey())
         val encrypted = cipher.iv + cipher.doFinal(hex(value))
         prefs.edit().putString("key_enc", Base64.encodeToString(encrypted, Base64.NO_WRAP))
             .remove("key").apply()
-    }
+    }.isSuccess
 
     @Synchronized private fun key(): SecretKeySpec? {
         val stored = prefs.getString("key_enc", null)
@@ -114,14 +114,16 @@ object Link {
         // One-time migration for existing installations. Leave the old preference intact if
         // Keystore encryption fails so an upgrade never silently unpairs the phone.
         val legacy = prefs.getString("key", null) ?: return null
-        return runCatching {
+        val migrated = runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, pairingWrappingKey())
             val encrypted = cipher.iv + cipher.doFinal(hex(legacy))
             prefs.edit().putString("key_enc", Base64.encodeToString(encrypted, Base64.NO_WRAP))
                 .remove("key").apply()
             SecretKeySpec(hex(legacy), "AES")
-        }.getOrNull()
+        }
+        if (migrated.isFailure) android.util.Log.w("Kitbridge", "Pairing key migration to Android Keystore failed; retaining the existing app-private key")
+        return migrated.getOrElse { SecretKeySpec(hex(legacy), "AES") }
     }
 
     private fun pairingWrappingKey(): SecretKey {
