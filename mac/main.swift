@@ -1,0 +1,1811 @@
+import AppKit
+import SwiftUI
+import Combine
+import Contacts
+import ImageIO
+import UniformTypeIdentifiers
+import CryptoKit
+import Network
+import UserNotifications
+
+// Wire format (same as the phone): u32 big-endian length, then nonce(12) + AES-256-GCM ciphertext + tag(16).
+let maxFrame = 32 * 1024 * 1024
+let dir: URL = {
+    let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+    let new = support.appendingPathComponent("Kitbridge"), old = support.appendingPathComponent("PhoneBridge")
+    // Renamed from PhoneBridge: carry the pairing key and alert memory over, so nothing needs re-pairing.
+    if !FileManager.default.fileExists(atPath: new.path), FileManager.default.fileExists(atPath: old.path) {
+        try? FileManager.default.moveItem(at: old, to: new)
+    }
+    return new
+}()
+let keyFile = dir.appendingPathComponent("key.hex")
+
+func loadKeyHex() -> String {
+    if let s = try? String(contentsOf: keyFile, encoding: .utf8), s.count == 64 { return s }
+    let hex = SymmetricKey(size: .bits256).withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: keyFile.path, contents: Data(hex.utf8), attributes: [.posixPermissions: 0o600])
+    return hex
+}
+
+// A notification is treated as an OTP only if it also mentions a code-ish word.
+let otpHint = try! NSRegularExpression(pattern: "otp|code|verif|password|passcode|pin|one.?time|2fa|login|sign.?in|कोड", options: .caseInsensitive)
+let otpCode = try! NSRegularExpression(pattern: "(?<![\\d₹$])(?<!\\d[.,])(\\d{3}[- ]?\\d{3}|\\d{4,8})(?!\\d|[.,]\\d)")
+
+/// Any image (HEIC/JPEG/PNG/TIFF, HDR or not) → an upright, standard-range PNG that keeps its colour profile.
+/// HDR photos (e.g. Samsung/iPhone HEIC with a gain map) otherwise become 16-bit PQ images that most apps show washed out.
+func sdrPNG(_ d: Data) -> Data? {
+    guard let src = CGImageSourceCreateWithData(d as CFData, nil),
+          let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
+    let w = p[kCGImagePropertyPixelWidth] as? Int ?? 0, h = p[kCGImagePropertyPixelHeight] as? Int ?? 0
+    // A tiny file can claim gigantic dimensions; refuse before decoding anything (64 MP / 16k px covers any phone photo).
+    guard w > 0, h > 0, w * h <= 64_000_000, max(w, h) <= 16_384 else { return nil }
+    let side = max(w, h)
+    let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                 kCGImageSourceCreateThumbnailWithTransform: true, // apply EXIF rotation
+                                 kCGImageSourceThumbnailMaxPixelSize: side]        // full size, no downscale
+    guard side > 0, let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+    let out = NSMutableData()
+    guard let dst = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+    CGImageDestinationAddImage(dst, img, nil)
+    return CGImageDestinationFinalize(dst) ? out as Data : nil
+}
+
+/// Tiny diagnostic log at ~/Library/Logs/Kitbridge.log: events and app names only, never message text.
+func log(_ msg: String) {
+    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Kitbridge.log")
+    let line = Data("\(ISO8601DateFormatter().string(from: Date())) \(msg)\n".utf8)
+    if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line); try? h.close() }
+    else { try? line.write(to: url) }
+}
+
+/// This Mac's Wi-Fi/Ethernet IPv4 address (en0, then en1), for the "Connect code" shown in the menu.
+func localIPv4() -> String? {
+    var head: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&head) == 0, let first = head else { return nil }
+    defer { freeifaddrs(head) }
+    var found = [String: String]()
+    for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+        guard let a = p.pointee.ifa_addr, a.pointee.sa_family == UInt8(AF_INET) else { continue }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        getnameinfo(a, socklen_t(a.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+        found[String(cString: p.pointee.ifa_name)] = String(cString: host)
+    }
+    return found["en0"] ?? found["en1"]
+}
+
+func findCode(_ s: String) -> String? {
+    let r = NSRange(s.startIndex..., in: s)
+    guard otpHint.firstMatch(in: s, range: r) != nil, let m = otpCode.firstMatch(in: s, range: r),
+          let g = Range(m.range(at: 1), in: s) else { return nil }
+    return s[g].filter(\.isNumber)
+}
+
+/// One phone connection. Holds the per-connection session key and the two message counters.
+final class Session {
+    let c: NWConnection
+    var key: SymmetricKey?
+    var tx: UInt64 = 0, rx: UInt64 = 0
+    var authed = false // true only after the first valid session frame: a replayed handshake never gets here
+    init(_ c: NWConnection) { self.c = c }
+}
+
+let toMac: UInt8 = 1, toPhone: UInt8 = 2
+func nonce(_ dir: UInt8, _ n: UInt64) -> Data { Data([dir, 0, 0, 0]) + withUnsafeBytes(of: n.bigEndian) { Data($0) } }
+
+extension String { func ifEmpty(_ d: String) -> String { isEmpty ? d : self } }
+
+// MARK: - iPhone-style call panel and device card
+
+/// One live call as the phone describes it.
+final class CallModel: ObservableObject {
+    @Published var id = ""
+    @Published var name = ""
+    @Published var dialedNumber = ""
+    @Published var callerNumber = ""
+    @Published var app = ""
+    @Published var state = "ringing"
+    @Published var photo: NSImage? = nil
+    @Published var can: [String] = []
+    @Published var since: Date? = nil
+    @Published var pending = ""
+    @Published var audioStatus = ""
+    @Published var audioLive = false
+    @Published var audioLevel = 0.0
+    @Published var macMicMuted = false
+}
+
+private struct PhoneContactRecord: Codable {
+    var name: String
+    var dial: String
+}
+
+struct PhoneContactEntry: Identifiable {
+    var key: String
+    var name: String
+    var dial: String
+    var id: String { key }
+}
+
+private struct KitbridgeNotification: Identifiable, Codable {
+    var id: String
+    var app: String
+    var title: String
+    var text: String
+    var receivedAt: Date
+}
+
+private struct RecentCallEntry: Identifiable, Codable {
+    var id: String
+    var name: String
+    var number: String
+    var direction: String
+    var date: Date
+}
+
+private struct RecentCallGroup: Identifiable {
+    var key: String
+    var entries: [RecentCallEntry]
+    var id: String { key }
+    var latest: RecentCallEntry { entries[0] }
+}
+
+private struct PhoneContactPicker: View {
+    let entries: [PhoneContactEntry]
+    let onCall: (PhoneContactEntry) -> Void
+    @State private var query = ""
+
+    private var filtered: [PhoneContactEntry] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return entries }
+        return entries.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.dial.localizedCaseInsensitiveContains(q) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("Call a Contact").font(.title2.weight(.semibold)).padding(.top, 18)
+            TextField("Search saved contacts", text: $query)
+                .textFieldStyle(.roundedBorder).padding(16)
+            if filtered.isEmpty {
+                ContentUnavailableView("No matching contacts", systemImage: "person.crop.circle.badge.questionmark")
+            } else {
+                List(filtered) { entry in
+                    Button { onCall(entry) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.crop.circle.fill").font(.title2).foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.name).font(.body.weight(.medium)).foregroundStyle(.primary)
+                                Text(entry.dial).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "phone.fill").foregroundStyle(.green)
+                        }.padding(.vertical, 3)
+                    }.buttonStyle(.plain)
+                }.listStyle(.inset)
+            }
+        }
+        .frame(minWidth: 400, minHeight: 480)
+    }
+}
+
+/// Main, normal Mac app window for Kitbridge. The menu bar remains a quick-action surface.
+private struct KitbridgeDashboard: View {
+    @ObservedObject var model: DashboardModel
+    let call: CallModel
+    let onSync: () -> Void
+    let onAudio: () -> Void
+    let onClipboard: () -> Void
+    let onNumber: (String) -> Void
+    let onContactCall: (PhoneContactEntry) -> Void
+    let onCallAction: (String) -> Void
+    let onClearNotifications: () -> Void
+    let onClearRecents: () -> Void
+    let onCallRecent: (String) -> Void
+    let onTogglePhoneMic: () -> Void
+    @State private var query = ""
+    @State private var section: AppSection = .calls
+    @State private var timeNow = Date()
+    private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    @State private var dialDigits = ""
+    @State private var dialPulse = false
+    @State private var expandedRecentGroups: Set<String> = []
+
+    private let keypad: [[(String, String)]] = [
+        [("1", ""), ("2", "ABC"), ("3", "DEF")],
+        [("4", "GHI"), ("5", "JKL"), ("6", "MNO")],
+        [("7", "PQRS"), ("8", "TUV"), ("9", "WXYZ")],
+        [("*", ""), ("0", "+"), ("#", "")]
+    ]
+
+    private var filteredContacts: [PhoneContactEntry] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sorted = model.contacts.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        guard !q.isEmpty else { return sorted }
+        return sorted.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.dial.localizedCaseInsensitiveContains(q) }
+    }
+
+    private var groupedRecentCalls: [RecentCallGroup] {
+        let groups = Dictionary(grouping: model.recentCalls) { entry -> String in
+            let digits = entry.number.filter(\.isNumber)
+            if !digits.isEmpty { return "number:\(digits)" }
+            let name = entry.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return name.isEmpty || name == "unknown caller" ? "entry:\(entry.id)" : "name:\(name)"
+        }
+        return groups.map { key, entries in
+            RecentCallGroup(key: key, entries: entries.sorted { $0.date > $1.date })
+        }.sorted { $0.latest.date > $1.latest.date }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            ZStack {
+            Group {
+                if !call.id.isEmpty && section == .calls {
+                    activeCallScreen
+                } else {
+                    switch section {
+                    case .calls: callsScreen
+                    case .keypad: keypadScreen
+                    case .contacts: contactsScreen
+                    case .notifications: notificationsScreen
+                    case .settings: settingsScreen
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+
+            }
+        }
+        .frame(minWidth: 780, minHeight: 600)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .animation(.easeInOut(duration: 0.22), value: section)
+        .background(KeyboardInputHandler(isEnabled: section == .keypad, onKey: handleKeyboard).frame(width: 0, height: 0))
+    }
+
+    private enum AppSection: String, CaseIterable {
+        case calls = "Calls", keypad = "Keypad", contacts = "Contacts", notifications = "Notifications", settings = "Settings"
+        var icon: String {
+            switch self { case .calls: "phone"; case .keypad: "circle.grid.3x3"; case .contacts: "person"; case .notifications: "bell"; case .settings: "gearshape" }
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 8) {
+                Image(systemName: "phone.connection.fill").foregroundStyle(.mint)
+                Text("Kitbridge").font(.headline)
+            }.padding(.top, 34).padding(.horizontal, 18)
+            HStack(spacing: 10) {
+                Circle().fill(model.connected ? .mint : .orange).frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.phone.ifEmpty("Phone")).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(model.connected ? "Connected · \(model.battery.map { "\($0)% battery" } ?? "Ready")" : "Not connected")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }.padding(12).background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 10)
+            VStack(spacing: 5) {
+                ForEach(AppSection.allCases, id: \.self) { item in
+                    Button {
+                        if item == .keypad { dialDigits = "" }
+                        withAnimation { section = item }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Label(item.rawValue, systemImage: item.icon).font(.system(size: 13, weight: .medium))
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                        .padding(.horizontal, 13)
+                        .background(section == item ? .white.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                            .foregroundStyle(section == item ? .primary : .secondary)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }.padding(.horizontal, 10)
+            Spacer()
+            Label("Audio routed to this Mac", systemImage: "waveform").font(.caption2).foregroundStyle(.secondary)
+                .padding(.horizontal, 14).padding(.bottom, 14)
+        }
+        .frame(width: 194)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.74))
+        .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.07)).frame(width: 1) }
+    }
+
+    private var callsScreen: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Calls").font(.largeTitle.bold())
+                    Text(model.connected ? "Ready to call from \(model.phone.ifEmpty("your phone"))" : "Connect your phone to get started")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button { section = .keypad } label: { Label("New call", systemImage: "phone.fill") }
+                    .disabled(!model.connected || !call.id.isEmpty).buttonStyle(KitbridgeActionStyle(tint: .mint))
+            }
+            HStack {
+                Text("Recent calls").font(.title2.weight(.semibold))
+                Spacer()
+                if !model.recentCalls.isEmpty {
+                    Button("Clear") { onClearRecents() }.buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+            }
+            if model.recentCalls.isEmpty {
+                ContentUnavailableView("No recent calls", systemImage: "phone.arrow.up.right", description: Text("Allow recent-call access in Kitbridge on your phone to sync your phone's call history here."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(groupedRecentCalls) { group in
+                            VStack(spacing: 0) {
+                                HStack(spacing: 12) {
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            if expandedRecentGroups.contains(group.key) { expandedRecentGroups.remove(group.key) }
+                                            else { expandedRecentGroups.insert(group.key) }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: group.latest.direction == "incoming" ? "phone.arrow.down.left" : "phone.arrow.up.right")
+                                                .foregroundStyle(group.latest.direction == "missed" ? .red : .mint).frame(width: 38, height: 38)
+                                                .background(.white.opacity(0.06), in: Circle())
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text(group.latest.name).fontWeight(.semibold)
+                                                HStack(spacing: 7) {
+                                                    Text(group.latest.number).font(.caption).foregroundStyle(.secondary)
+                                                    if group.entries.count > 1 {
+                                                        Text("\(group.entries.count) calls")
+                                                            .font(.caption2.weight(.semibold)).foregroundStyle(.mint)
+                                                            .padding(.horizontal, 7).padding(.vertical, 3)
+                                                            .background(.mint.opacity(0.12), in: Capsule())
+                                                    }
+                                                }
+                                            }
+                                            Spacer(minLength: 8)
+                                            Text(group.latest.date, style: .time).font(.caption).foregroundStyle(.secondary)
+                                            if group.entries.count > 1 {
+                                                Image(systemName: expandedRecentGroups.contains(group.key) ? "chevron.up" : "chevron.down")
+                                                    .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    Button { onCallRecent(group.latest.number) } label: { Image(systemName: "phone.fill").frame(width: 36, height: 34) }
+                                        .buttonStyle(KitbridgeActionStyle(tint: .mint)).disabled(!model.connected || !call.id.isEmpty)
+                                }.padding(10)
+                                if expandedRecentGroups.contains(group.key) && group.entries.count > 1 {
+                                    Divider().overlay(.white.opacity(0.06)).padding(.leading, 60)
+                                    ForEach(group.entries) { entry in
+                                        HStack(spacing: 10) {
+                                            Image(systemName: entry.direction == "missed" ? "phone.arrow.down.left" : entry.direction == "incoming" ? "phone.arrow.down.left" : "phone.arrow.up.right")
+                                                .font(.caption).foregroundStyle(entry.direction == "missed" ? .red : .secondary).frame(width: 38)
+                                            Text(entry.direction == "missed" ? "Missed" : entry.direction == "incoming" ? "Incoming" : "Outgoing")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                            Spacer()
+                                            Text(entry.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                                            Button { onCallRecent(entry.number) } label: { Image(systemName: "phone.fill").frame(width: 32, height: 28) }
+                                                .buttonStyle(KitbridgeActionStyle(tint: .mint)).disabled(!model.connected || !call.id.isEmpty)
+                                        }.padding(.horizontal, 10).padding(.vertical, 7)
+                                    }
+                                }
+                            }
+                            .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+            }
+        }.padding(26)
+    }
+
+    private var notificationsScreen: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Notifications").font(.largeTitle.bold())
+                    Text("Mirrored from your phone").foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !model.notifications.isEmpty {
+                    Button("Clear all") { onClearNotifications() }.buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+            }
+            if model.notifications.isEmpty {
+                ContentUnavailableView("No notifications yet", systemImage: "bell", description: Text("Notifications shared by your phone will appear here."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(model.notifications) { item in
+                            HStack(alignment: .top, spacing: 12) {
+                                Image(systemName: "app.badge").foregroundStyle(.mint).frame(width: 38, height: 38)
+                                    .background(.white.opacity(0.06), in: Circle())
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(item.title.isEmpty ? item.app : item.title).fontWeight(.semibold).lineLimit(2)
+                                        Spacer()
+                                        Text(item.receivedAt, style: .relative).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    if !item.title.isEmpty { Text(item.app).font(.caption).foregroundStyle(.mint) }
+                                    if !item.text.isEmpty { Text(item.text).font(.subheadline).foregroundStyle(.secondary).lineLimit(4) }
+                                }
+                            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+            }
+        }.padding(26)
+    }
+
+    private var keypadScreen: some View {
+        VStack(spacing: 14) {
+            Text("Keypad").font(.caption.weight(.bold)).tracking(1.7).foregroundStyle(.secondary)
+            Text(dialDigits.isEmpty ? "Enter number" : dialDigits).font(.system(size: 32, weight: .medium, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.65).frame(height: 48)
+            Text(!call.id.isEmpty ? "Call in progress · keypad tones aren't supported yet" : model.connected ? "Calling from \(model.phone.ifEmpty("your phone"))" : "Phone disconnected")
+                .font(.caption).foregroundStyle(.secondary)
+            VStack(spacing: 9) {
+                ForEach(Array(keypad.enumerated()), id: \.offset) { _, row in
+                    HStack(spacing: 9) {
+                        ForEach(row, id: \.0) { digit, letters in
+                            Button { appendDigit(digit) } label: {
+                                VStack(spacing: 0) {
+                                    Text(digit).font(.system(size: 21, weight: .semibold, design: .rounded))
+                                    Text(letters.isEmpty ? " " : letters).font(.system(size: 7, weight: .bold)).tracking(1.3).foregroundStyle(.secondary)
+                                }.frame(width: 62, height: 49).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                            }.buttonStyle(.plain).scaleEffect(dialPulse && digit == dialDigits.last.map(String.init) ? 1.05 : 1)
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 22) {
+                Button { if !dialDigits.isEmpty { dialDigits.removeLast() } } label: { Image(systemName: "delete.left").font(.title3).frame(width: 40, height: 40) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                Button { let n = dialDigits; onNumber(n); dialDigits = "" } label: {
+                    Image(systemName: "phone.fill").font(.title3).foregroundStyle(.black).frame(width: 54, height: 54).background(.mint, in: Circle())
+                }.buttonStyle(.plain).disabled(!model.connected || !call.id.isEmpty || dialDigits.filter(\.isNumber).count < 3).opacity(model.connected && call.id.isEmpty ? 1 : 0.45)
+                Color.clear.frame(width: 40, height: 40)
+            }.padding(.top, 4)
+            Spacer(minLength: 0)
+        }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var contactsScreen: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Contacts").font(.largeTitle.bold())
+                    Text("\(model.contacts.count) saved contacts").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(action: onSync) { Label("Sync contacts", systemImage: "arrow.triangle.2.circlepath") }
+                    .disabled(!model.connected).buttonStyle(KitbridgeActionStyle(tint: .mint))
+            }
+            TextField("Search by name or number", text: $query).textFieldStyle(.roundedBorder)
+            ScrollView {
+                LazyVStack(spacing: 7) {
+                    ForEach(filteredContacts) { entry in
+                        HStack(spacing: 12) {
+                            Text(String(entry.name.prefix(1)).uppercased()).font(.headline).foregroundStyle(.white)
+                                .frame(width: 38, height: 38).background(.blue.opacity(0.48), in: Circle())
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.name).fontWeight(.semibold)
+                                Text(entry.dial).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button { onContactCall(entry) } label: { Image(systemName: "phone.fill").frame(width: 36, height: 34) }
+                                .buttonStyle(KitbridgeActionStyle(tint: .mint)).disabled(!model.connected || !call.id.isEmpty)
+                        }.padding(9).background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            }
+        }.padding(26)
+    }
+
+    private var settingsScreen: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            Text("Settings").font(.largeTitle.bold())
+            Text("Call audio and sharing").font(.headline).foregroundStyle(.secondary)
+            Button(action: onAudio) {
+                Label(model.audioEnabled ? "Mac microphone and speakers enabled" : "Mac call audio disabled",
+                      systemImage: model.audioEnabled ? "waveform" : "waveform.slash").frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(KitbridgeActionStyle(tint: model.audioEnabled ? .mint : .gray))
+            Button(action: onClipboard) {
+                Label(model.clipboardEnabled ? "Clipboard sharing enabled" : "Clipboard sharing disabled",
+                      systemImage: model.clipboardEnabled ? "doc.on.clipboard" : "clipboard").frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(KitbridgeActionStyle(tint: model.clipboardEnabled ? .blue : .gray))
+            Button(action: onTogglePhoneMic) {
+                Label(model.mutePhoneMicForMacAudio ? "Phone mic muted while Mac audio is active" : "Phone mic stays on during Mac audio",
+                      systemImage: model.mutePhoneMicForMacAudio ? "mic.slash" : "mic").frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(KitbridgeActionStyle(tint: model.mutePhoneMicForMacAudio ? .orange : .gray))
+            Text("This reduces echo from the phone’s microphone. The phone may still play call audio through its earpiece; Android controls that route.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Device").font(.headline).foregroundStyle(.secondary)
+            HStack { Label("\(model.phone.ifEmpty("Phone"))", systemImage: "iphone"); Spacer(); Text(model.connected ? "Connected" : "Offline").foregroundStyle(model.connected ? .mint : .secondary) }
+                .padding(14).background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+            Spacer()
+        }.padding(26)
+    }
+
+    private var activeCallScreen: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            ZStack {
+                Circle().fill(LinearGradient(colors: [.indigo.opacity(0.9), .blue.opacity(0.45)], startPoint: .topLeading, endPoint: .bottomTrailing)).frame(width: 100, height: 100)
+                Text(call.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased())
+                    .font(.system(size: 34, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+            }.shadow(color: .blue.opacity(0.25), radius: 20)
+            Text(call.name.ifEmpty("Unknown caller")).font(.title.weight(.semibold))
+            Text(call.state == "ringing" ? "Incoming call · \(call.callerNumber)" : call.state == "dialing" ? "Calling… · Connected via \(model.phone.ifEmpty("phone"))" : "\(call.audioLive ? call.since.map { callDuration($0, now: timeNow) } ?? "00:00" : "Connecting audio…") · Connected via \(model.phone.ifEmpty("phone"))")
+                .font(.subheadline).foregroundStyle(.secondary)
+            if call.audioLive { AudioWaveform(level: CGFloat(call.audioLevel)).frame(width: 240, height: 48) }
+            HStack(spacing: 20) {
+                callControl(model.audioEnabled ? "waveform" : "waveform.slash", title: model.audioEnabled ? "Mac audio" : "Audio off", selected: model.audioEnabled) { onAudio() }
+            }.padding(.top, 12)
+            if call.state == "ringing" {
+                HStack(spacing: 30) {
+                    Button { onCallAction("decline") } label: { Image(systemName: "phone.down.fill").frame(width: 58, height: 58).foregroundStyle(.white).background(.red, in: Circle()) }
+                        .buttonStyle(.plain)
+                    Button { onCallAction("answer") } label: { Image(systemName: "phone.fill").frame(width: 58, height: 58).foregroundStyle(.black).background(.mint, in: Circle()) }
+                        .buttonStyle(.plain)
+                }
+            } else {
+                Button { onCallAction("hangup") } label: { Image(systemName: "phone.down.fill").frame(width: 58, height: 58).foregroundStyle(.white).background(.red, in: Circle()) }
+                    .buttonStyle(.plain).padding(.top, 6)
+            }
+            if !call.audioStatus.isEmpty { Text(call.audioStatus).font(.caption).foregroundStyle(.secondary) }
+            Spacer()
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(25)
+            .onReceive(clock) { timeNow = $0 }
+    }
+
+    private func callControl(_ icon: String, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44)
+                    .foregroundStyle(selected ? .black : .primary).background(selected ? Color.white : Color.white.opacity(0.10), in: Circle())
+                Text(title).font(.caption2).foregroundStyle(.secondary)
+            }
+        }.buttonStyle(.plain).scaleEffect(1).animation(.spring(response: 0.2, dampingFraction: 0.55), value: selected)
+    }
+
+    private func appendDigit(_ digit: String) {
+        withAnimation(.spring(response: 0.18, dampingFraction: 0.55)) { dialDigits.append(digit); dialPulse.toggle() }
+    }
+
+    private func handleKeyboard(_ event: NSEvent) {
+        guard section == .keypad,
+              let chars = event.charactersIgnoringModifiers, !chars.isEmpty else { return }
+        if chars == "\u{7f}" || chars == "\u{8}" {
+            if !dialDigits.isEmpty { dialDigits.removeLast() }
+        } else if chars.count == 1, let char = chars.first, "0123456789*#".contains(char) {
+            appendDigit(String(char))
+        } else if chars == "+", dialDigits.isEmpty {
+            appendDigit("+")
+        }
+    }
+
+    private func callDuration(_ start: Date, now: Date) -> String {
+        let elapsed = max(0, Int(now.timeIntervalSince(start)))
+        return String(format: "%02d:%02d", elapsed / 60, elapsed % 60)
+    }
+}
+
+private struct AudioWaveform: View {
+    let level: CGFloat
+    private let barShape: [CGFloat] = [0.26,0.42,0.63,0.37,0.79,0.95,0.54,0.72,0.46,0.86,0.62,1,0.48,0.76,0.40,0.68,0.90,0.51,0.73,0.32,0.58,0.83,0.44,0.69,0.50,0.97,0.61,0.78,0.38,0.64]
+    var body: some View {
+        let signal = min(1, max(0, level * 7))
+        // Audio level packets arrive every ~50 ms. Keep the visual cadence close to
+        // that stream so the call indicator follows speech instead of trailing it.
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: signal <= 0.008)) { timeline in
+            GeometryReader { geometry in
+                let phase = timeline.date.timeIntervalSinceReferenceDate
+                let spacing = max(1, geometry.size.width / 90)
+                let barWidth = max(1, (geometry.size.width - spacing * CGFloat(barShape.count - 1)) / CGFloat(barShape.count))
+                HStack(spacing: spacing) {
+                    ForEach(barShape.indices, id: \.self) { i in
+                        let drift = 0.16 + 0.84 * abs(sin(Double(i) * 0.72 + phase * 8.0))
+                        let height = CGFloat(drift) * barShape[i]
+                        Capsule().fill(Color.mint.opacity(signal > 0.025 ? 0.98 : 0.32))
+                            .frame(width: barWidth,
+                                   height: max(2, geometry.size.height * (0.06 + 0.94 * signal * height)))
+                            .shadow(color: Color.mint.opacity(signal > 0.025 ? 0.28 : 0), radius: 3)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .accessibilityLabel("Live call audio level")
+    }
+}
+
+private struct KeyboardInputHandler: NSViewRepresentable {
+    let isEnabled: Bool
+    let onKey: (NSEvent) -> Void
+
+    func makeNSView(context: Context) -> KeyboardView {
+        let view = KeyboardView()
+        view.onKey = onKey
+        view.isEnabled = isEnabled
+        DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+        return view
+    }
+
+    func updateNSView(_ view: KeyboardView, context: Context) {
+        view.onKey = onKey
+        view.isEnabled = isEnabled
+        if isEnabled { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
+    }
+
+    final class KeyboardView: NSView {
+        var isEnabled = false
+        var onKey: ((NSEvent) -> Void)?
+        override var acceptsFirstResponder: Bool { isEnabled }
+        override func keyDown(with event: NSEvent) {
+            if isEnabled { onKey?(event) } else { super.keyDown(with: event) }
+        }
+    }
+}
+
+private struct KitbridgeActionStyle: ButtonStyle {
+    let tint: Color
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 13).padding(.vertical, 10)
+            .background(tint.opacity(configuration.isPressed ? 0.30 : 0.14), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(configuration.isPressed ? 0.55 : 0.24), lineWidth: 1))
+            .foregroundStyle(tint)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(response: 0.2, dampingFraction: 0.58), value: configuration.isPressed)
+    }
+}
+
+private final class DashboardModel: ObservableObject {
+    @Published var connected = false
+    @Published var phone = ""
+    @Published var battery: Int?
+    @Published var charging = false
+    @Published var contacts: [PhoneContactEntry] = []
+    @Published var audioEnabled = true
+    @Published var macMicMuted = false
+    @Published var clipboardEnabled = true
+    @Published var mutePhoneMicForMacAudio = true
+    @Published var notifications: [KitbridgeNotification] = []
+    @Published var recentCalls: [RecentCallEntry] = []
+}
+
+private let macOutgoingCallID = "kitbridge-mac-outgoing-call"
+
+/// Floating dark-glass card in the top-right corner, modelled on how a Mac shows an iPhone call.
+private struct CallView: View {
+    @ObservedObject var m: CallModel
+    @ObservedObject var dashboard: DashboardModel
+    var act: (String) -> Void
+    var toggleMic: () -> Void
+    @State private var now = Date()
+    @State private var pulse = false
+    private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                if m.state == "ringing" {
+                    Circle().stroke(Color.green.opacity(0.55), lineWidth: 2)
+                        .frame(width: 52, height: 52).scaleEffect(pulse ? 1.25 : 1).opacity(pulse ? 0 : 1)
+                        .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false), value: pulse)
+                }
+                Group {
+                    if let p = m.photo { Image(nsImage: p).resizable().scaledToFill() }
+                    else {
+                        ZStack {
+                            Circle().fill(LinearGradient(colors: [Color(white: 0.62), Color(white: 0.42)], startPoint: .top, endPoint: .bottom))
+                            Text(initials).font(.system(size: 19, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+                        }
+                    }
+                }
+                .frame(width: 48, height: 48).clipShape(Circle())
+            }
+            .frame(width: 56, height: 56)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(m.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                if !m.audioStatus.isEmpty {
+                    Text(m.audioStatus).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 6)
+            if m.state == "active" && m.audioLive {
+                AudioWaveform(level: CGFloat(m.audioLevel)).frame(width: 72, height: 34)
+                round(m.macMicMuted ? "mic.slash.fill" : "mic.fill", m.macMicMuted ? .gray : .white,
+                      m.macMicMuted ? "Unmute Mac microphone" : "Mute Mac microphone") { toggleMic() }
+            }
+            if m.state == "ringing" {
+                if m.can.contains("decline") { round("phone.down.fill", .red, "Decline") { act("decline") } }
+                if m.can.contains("answer") { round("phone.fill", .green, "Accept") { act("answer") } }
+            } else if m.can.contains("hangup") {
+                round("phone.down.fill", .red, "End") { act("hangup") }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .frame(width: 420)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.black.opacity(0.86)))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0.08), Color(red: 0.94, green: 0.72, blue: 0.43).opacity(0.18)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+        }
+        .shadow(color: Color(red: 0.94, green: 0.72, blue: 0.43).opacity(0.10), radius: 18, y: 2)
+        .environment(\.colorScheme, .dark)
+        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .onReceive(tick) { now = $0 }
+        .onAppear { pulse = true }
+    }
+
+    private var initials: String {
+        let parts = m.name.split(separator: " ").filter { $0.first?.isLetter == true }
+        return parts.prefix(2).compactMap { $0.first.map(String.init) }.joined().uppercased().ifEmpty("#")
+    }
+
+    private var subtitle: String {
+        if !m.pending.isEmpty { return m.pending }
+        switch m.state {
+        case "ringing": return m.app == "Phone" || m.app.isEmpty ? "Incoming call · mobile" : "\(m.app) audio · incoming"
+        case "dialing": return "Calling…"
+        case "active" where !m.audioLive:
+            return "Connecting audio…"
+        default:
+            guard let s = m.since else { return m.app == "Phone" ? "On call" : "On \(m.app) call" }
+            let t = max(0, Int(now.timeIntervalSince(s)))
+            return String(format: "%d:%02d · Talking through this Mac", t / 60, t % 60)
+        }
+    }
+
+    private func round(_ symbol: String, _ color: Color, _ label: String, _ action: @escaping () -> Void) -> some View {
+        let foreground: Color = color == .white ? Color.black.opacity(0.84) : .white
+        return Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 16, weight: .bold)).foregroundStyle(foreground)
+                .frame(width: 42, height: 42).background(Circle().fill(color.gradient))
+        }
+        .buttonStyle(.plain).help(label).accessibilityLabel(label)
+    }
+}
+
+/// The phone shown as a connected device at the top of the menu, like AirPods or an iPhone.
+struct DeviceCard: View {
+    let name: String, connected: Bool, battery: Int?, charging: Bool, onCall: Bool, version: String
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(connected ? (onCall ? Color.green : Color.accentColor) : Color.gray.opacity(0.5)).frame(width: 34, height: 34)
+                Image(systemName: onCall ? "phone.fill" : "smartphone").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(connected ? name : "Phone not connected").font(.system(size: 13, weight: .semibold))
+                Text(onCall ? "On a call" : connected ? "Connected · Kitbridge \(version)" : "Same Wi-Fi needed")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if connected, let b = battery {
+                HStack(spacing: 3) {
+                    if charging { Image(systemName: "bolt.fill").font(.system(size: 9)).foregroundStyle(.green) }
+                    Text("\(b)%").font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
+                    Image(systemName: b > 87 ? "battery.100percent" : b > 62 ? "battery.75percent" : b > 37 ? "battery.50percent" : b > 12 ? "battery.25percent" : "battery.0percent")
+                        .foregroundStyle(b <= 12 && !charging ? .red : .secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8).frame(width: 300)
+    }
+}
+
+final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
+    let keyHex = loadKeyHex()
+    lazy var key = SymmetricKey(data: Data((0..<32).map { i in
+        UInt8(keyHex.dropFirst(i * 2).prefix(2), radix: 16)!
+    }))
+    var item: NSStatusItem!
+    var mainWindow: NSWindow?
+    fileprivate let dashboard = DashboardModel()
+    var listener: NWListener!
+    var finder: NWListener? // answers the phone's "where's my Mac?" broadcast
+    var pending = [Session]() // strangers still inside their 5-second handshake window, oldest first
+    var conn: Session? // the live phone; set only once it has sent a valid session frame
+    var phone = ""
+    var phoneVersion = ""
+    var battery: Int? = nil, charging = false
+    let call = CallModel()
+    private let phoneContactsFile = dir.appendingPathComponent("phone-contacts.json")
+    private let notificationsFile = dir.appendingPathComponent("notifications.json")
+    private let recentCallsFile = dir.appendingPathComponent("recent-calls.json")
+    private var phoneContactsByDigits: [String: PhoneContactRecord] = [:]
+    private var phoneContactsSyncBuffer: [String: PhoneContactRecord] = [:]
+    private var receivingPhoneContacts = false
+    var callPanel: NSPanel?   // non-nil while a call is showing
+    var shownPanel: NSPanel?  // the single panel, created once and reused
+    var contactPickerWindow: NSWindow?
+    var ring: NSSound?
+    var audioProcess: Process?
+    private var audioFailureReason: String?
+    private var phoneADBAddress: String?
+    private var macContactsByDigits: [String: String] = [:]
+    var audioInput: Pipe?
+    var alertsOff = false // macOS notifications for Kitbridge are turned off
+    // Alerts already shown, kept across restarts so a reconnect's catch-up never re-shows ones you cleared.
+    // Stored as id → "HMAC-SHA256(pairing key, content)|time": keyed fingerprints, never text, and not guessable without the key.
+    let seenFile = dir.appendingPathComponent("seen.json")
+    lazy var seen: [String: String] = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: seenFile))) ?? [:]
+    func fingerprint(_ s: String) -> String { HMAC<SHA256>.authenticationCode(for: Data(s.utf8), using: key).map { String(format: "%02x", $0) }.joined() }
+    func remember(_ id: String, _ content: String?) {
+        seen[id] = content.map { "\(fingerprint($0))|\(Int(Date().timeIntervalSince1970))" }
+        if seen.count > 1000 { // keep the newest 500
+            let keep = seen.sorted { ($0.value.split(separator: "|").last ?? "") > ($1.value.split(separator: "|").last ?? "") }.prefix(500)
+            seen = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+        try? JSONEncoder().encode(seen).write(to: seenFile, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: seenFile.path) // owner-only, like key.hex
+    }
+    let pb = NSPasteboard.general
+    lazy var lastChange = pb.changeCount
+    var syncClipboard = UserDefaults.standard.object(forKey: "clip") as? Bool ?? true
+
+    func dashboardEntries() -> [PhoneContactEntry] {
+        phoneContactsByDigits.map { PhoneContactEntry(key: $0.key, name: $0.value.name, dial: $0.value.dial) }
+    }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        loadMacContacts()
+        loadPhoneContactsCache()
+        loadDashboardHistory()
+        updateDashboard()
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.getDeliveredNotifications { [weak self] delivered in
+            let items = delivered.compactMap { notification -> KitbridgeNotification? in
+                let c = notification.request.content
+                let app = c.subtitle
+                guard !app.isEmpty else { return nil }
+                return KitbridgeNotification(id: notification.request.identifier, app: app, title: c.title, text: c.body, receivedAt: notification.date)
+            }
+            DispatchQueue.main.async { self?.dashboard.notifications = Array(items.sorted { $0.receivedAt > $1.receivedAt }.prefix(100)) }
+        }
+        // "Reply" text field on message notifications that the phone says can be answered.
+        let reply = UNTextInputNotificationAction(identifier: "REPLY", title: "Reply", options: [],
+                                                  textInputButtonTitle: "Send", textInputPlaceholder: "Message")
+        center.setNotificationCategories([UNNotificationCategory(identifier: "reply", actions: [reply], intentIdentifiers: [], options: [])])
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in self?.checkAlerts() }
+
+        let p = NWParameters.tcp
+        (p.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
+        listener = try! NWListener(using: p, on: 47811) // fixed port: the phone can reconnect without discovery
+        listener.service = NWListener.Service(name: Host.current().localizedName ?? "Mac", type: "_phonebridge._tcp")
+        listener.newConnectionHandler = { [unowned self] c in
+            // At most 8 strangers at once. When full, the oldest is evicted rather than the newcomer
+            // refused, so a flood can't lock the real phone out.
+            if pending.count >= 8 { drop(pending[0]) }
+            let s = Session(c)
+            pending.append(s)
+            c.start(queue: .main); read(s)
+            // Strangers get 5 s to complete the handshake, then they're gone.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [unowned self] in if !s.authed { drop(s) } }
+        }
+        listener.start(queue: .main)
+
+        // The phone broadcasts "KB?1" when it can't reach its remembered address; we answer "KB!1".
+        // Bonjour stays on too, but Samsung phones often filter its multicast. Pairing is still
+        // checked by the encrypted handshake, so answering reveals nothing.
+        finder = try? NWListener(using: .udp, on: 47811)
+        finder?.newConnectionHandler = { [unowned self] c in
+            c.start(queue: .main)
+            c.receiveMessage { [unowned self] d, _, _, _ in
+                // "KB?1" + 16-byte challenge → "KB!1" + HMAC(pairing key, "kb-discover" + challenge), first 16 bytes.
+                // Only the paired Mac can answer correctly, so nobody else on the Wi-Fi can pose as it.
+                guard let d, d.count == 20, d.starts(with: Data("KB?1".utf8)) else {
+                    log("discovery: ignored \(d?.count ?? 0)-byte message"); return c.cancel()
+                }
+                let proof = Data(HMAC<SHA256>.authenticationCode(for: Data("kb-discover".utf8) + d.dropFirst(4), using: key)).prefix(16)
+                log("discovery request from \(c.endpoint)")
+                c.send(content: Data("KB!1".utf8) + proof, completion: .contentProcessed { _ in c.cancel() })
+            }
+        }
+        finder?.start(queue: .main)
+
+        Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [unowned self] _ in pollClipboard() }
+        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [unowned self] _ in send(["t": "ping"]) } // keeps a locked phone's link alive (it gives up after 25 s of silence)
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [unowned self] _ in checkAlerts() } // notices when you turn alerts on
+        refresh()
+        DispatchQueue.main.async { [weak self] in self?.showMainWindow() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if flag { return false }
+        DispatchQueue.main.async { [weak self] in self?.showMainWindow() }
+        return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
+        mainWindow = nil
+    }
+
+    func showMainWindow() {
+        if let mainWindow {
+            mainWindow.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 700),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "Kitbridge"
+        window.identifier = NSUserInterfaceItemIdentifier("kitbridge.main")
+        window.delegate = self
+        window.minSize = NSSize(width: 780, height: 600)
+        window.contentView = NSHostingView(rootView: KitbridgeDashboard(
+            model: dashboard, call: call,
+            onSync: { [weak self] in self?.syncPhoneContacts() },
+            onAudio: { [weak self] in self?.toggleCallAudio() },
+            onClipboard: { [weak self] in self?.toggleClip() },
+            onNumber: { [weak self] number in self?.placeNumberFromPad(number) },
+            onContactCall: { [weak self] entry in self?.confirmContactDial(entry.dial, name: entry.name) },
+            onCallAction: { [weak self] action in self?.callAct(action) },
+            onClearNotifications: { [weak self] in self?.clearNotifications() },
+            onClearRecents: { [weak self] in self?.clearRecents() },
+            onCallRecent: { [weak self] number in self?.placeNumberFromPad(number) },
+            onTogglePhoneMic: { [weak self] in self?.toggleMutePhoneMic() }
+        ))
+        window.center(); mainWindow = window
+        NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: menu
+
+    func refresh() {
+        updateDashboard()
+        let onCall = callPanel != nil
+        item.button?.image = NSImage(systemSymbolName: onCall ? "phone.fill" : conn == nil ? "iphone.slash" : "iphone.radiowaves.left.and.right",
+                                     accessibilityDescription: "Kitbridge")
+        item.button?.contentTintColor = onCall ? .systemGreen : nil
+        let m = NSMenu()
+        let open = m.addItem(withTitle: "Open Kitbridge", action: #selector(openMainWindow), keyEquivalent: "o")
+        open.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
+        let card = NSMenuItem()
+        let host = NSHostingView(rootView: DeviceCard(name: phone.isEmpty ? "Phone" : phone, connected: conn != nil,
+                                                      battery: battery, charging: charging, onCall: callPanel != nil, version: phoneVersion))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 52)
+        card.view = host
+        m.addItem(card)
+        m.addItem(.separator())
+        let contactCall = m.addItem(withTitle: "Call a Contact…", action: #selector(showContactPicker), keyEquivalent: "")
+        contactCall.image = NSImage(systemSymbolName: "person.crop.circle", accessibilityDescription: nil)
+        contactCall.isEnabled = conn != nil && !phoneContactsByDigits.isEmpty
+        let dial = m.addItem(withTitle: "Call a Number…", action: #selector(askNumber), keyEquivalent: "")
+        dial.image = NSImage(systemSymbolName: "phone", accessibilityDescription: nil)
+        dial.isEnabled = conn != nil
+        let def = m.addItem(withTitle: "Use Kitbridge for Phone Links", action: #selector(claimTel), keyEquivalent: "")
+        def.state = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "tel:1")!)?.lastPathComponent == "Kitbridge.app" ? .on : .off
+        m.addItem(.separator())
+        if let ip = localIPv4() {
+            let code = m.addItem(withTitle: "Connect code: \(ip.split(separator: ".").last ?? "")   (\(ip))", action: nil, keyEquivalent: "")
+            code.toolTip = "If your phone can't find this Mac, open Kitbridge on the phone → Enter Mac code."
+        }
+        let macAudio = m.addItem(withTitle: "Use Mac microphone and speakers for calls", action: #selector(toggleCallAudio), keyEquivalent: "")
+        macAudio.state = callAudioEnabled ? .on : .off
+        m.addItem(withTitle: "Sync contacts from phone now", action: #selector(syncPhoneContacts), keyEquivalent: "").isEnabled = conn != nil
+        if alertsOff { m.addItem(withTitle: "⚠ Turn on notifications…", action: #selector(openAlertSettings), keyEquivalent: "") }
+        m.addItem(.separator())
+        m.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        m.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
+        item.menu = m
+    }
+
+    private func updateDashboard() {
+        dashboard.connected = conn != nil
+        dashboard.phone = phone
+        dashboard.battery = battery
+        dashboard.charging = charging
+        dashboard.contacts = dashboardEntries()
+        dashboard.audioEnabled = callAudioEnabled
+        dashboard.macMicMuted = macMicMuted
+        dashboard.clipboardEnabled = syncClipboard
+        dashboard.mutePhoneMicForMacAudio = UserDefaults.standard.object(forKey: "mutePhoneMicForMacAudio") as? Bool ?? true
+    }
+
+    private func loadDashboardHistory() {
+        if let data = try? Data(contentsOf: notificationsFile), let items = try? JSONDecoder().decode([KitbridgeNotification].self, from: data) {
+            dashboard.notifications = items
+        }
+        if let data = try? Data(contentsOf: recentCallsFile), let items = try? JSONDecoder().decode([RecentCallEntry].self, from: data) {
+            dashboard.recentCalls = items
+        }
+    }
+
+    private func saveDashboardHistory() {
+        if let data = try? JSONEncoder().encode(dashboard.notifications) { try? data.write(to: notificationsFile, options: .atomic) }
+        if let data = try? JSONEncoder().encode(dashboard.recentCalls) { try? data.write(to: recentCallsFile, options: .atomic) }
+    }
+
+    func clearNotifications() {
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        dashboard.notifications = []
+        saveDashboardHistory()
+    }
+
+    func clearRecents() {
+        dashboard.recentCalls = []
+        saveDashboardHistory()
+        send(["t": "history_clear", "kind": "calls"])
+    }
+
+    private func recordRecentCall(number: String, direction: String, name: String? = nil) {
+        let digits = number.filter(\.isNumber)
+        let resolvedName = name ?? phoneContactName(for: number) ?? macContactName(for: number) ?? number
+        guard !digits.isEmpty else { return }
+        let item = RecentCallEntry(id: UUID().uuidString, name: resolvedName, number: number, direction: direction, date: Date())
+        dashboard.recentCalls.insert(item, at: 0)
+        dashboard.recentCalls = Array(dashboard.recentCalls.prefix(50))
+        saveDashboardHistory()
+    }
+
+    private func receiveRecentCalls(_ raw: Any?, source: String? = nil) {
+        guard let array = raw as? [[String: Any]] else { return }
+        let items: [RecentCallEntry] = array.compactMap { item in
+            guard let timestamp = item["t"] as? Double else { return nil }
+            let number = item["number"] as? String ?? ""
+            let name = item["name"] as? String ?? item["title"] as? String ?? item["app"] as? String ?? number
+            let date = Date(timeIntervalSince1970: timestamp / 1000)
+            let id = "phone-\(Int(timestamp))-\(number)"
+            return RecentCallEntry(id: id, name: phoneContactName(for: number) ?? name, number: number, direction: item["direction"] as? String ?? "incoming", date: date)
+        }
+        if source == "phone" {
+            dashboard.recentCalls = Array(items.sorted { $0.date > $1.date }.prefix(50))
+        } else {
+            dashboard.recentCalls = Array((dashboard.recentCalls.filter { $0.direction == "outgoing" } + items)
+                .sorted { $0.date > $1.date }.prefix(50))
+        }
+        saveDashboardHistory()
+    }
+
+    private func storeNotification(_ item: KitbridgeNotification) {
+        dashboard.notifications.removeAll { $0.id == item.id }
+        dashboard.notifications.insert(item, at: 0)
+        dashboard.notifications = Array(dashboard.notifications.prefix(100))
+        saveDashboardHistory()
+    }
+
+    private func removeStoredNotification(_ id: String) {
+        dashboard.notifications.removeAll { $0.id == id }
+        saveDashboardHistory()
+    }
+
+    @objc func openMainWindow() { showMainWindow() }
+
+    func checkAlerts() {
+        UNUserNotificationCenter.current().getNotificationSettings { s in
+            DispatchQueue.main.async { [self] in
+                let off = s.authorizationStatus != .authorized
+                guard off != alertsOff || item.menu == nil else { return }
+                log("macOS notifications " + (off ? "NOT allowed (status \(s.authorizationStatus.rawValue))" : "allowed"))
+                alertsOff = off; refresh()
+            }
+        }
+    }
+
+    /// Load names and phone digits from the Mac's Contacts database into a private local cache.
+    /// Contact contents are not written to Kitbridge logs or synced to the phone.
+    func loadMacContacts() {
+        let store = CNContactStore()
+        let status = CNContactStore.authorizationStatus(for: .contacts)
+        if status == .notDetermined {
+            store.requestAccess(for: .contacts) { [weak self] granted, _ in
+                guard granted else { return }
+                self?.readMacContacts(store)
+            }
+        } else if status == .authorized {
+            readMacContacts(store)
+        }
+    }
+
+    private func readMacContacts(_ store: CNContactStore) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactOrganizationNameKey,
+                        CNContactPhoneNumbersKey] as [CNKeyDescriptor]
+            let request = CNContactFetchRequest(keysToFetch: keys)
+            var cache: [String: String] = [:]
+            do {
+                try store.enumerateContacts(with: request) { contact, _ in
+                    // CNContactFormatter can inspect fields that were not requested and throw
+                    // CNPropertyNotFetchedException. Compose from the fetched fields directly.
+                    let parts = [contact.givenName, contact.familyName].filter { !$0.isEmpty }
+                    let fullName = parts.joined(separator: " ")
+                    let name = fullName.isEmpty ? contact.organizationName : fullName
+                    guard !name.isEmpty else { return }
+                    for phone in contact.phoneNumbers {
+                        let digits = phone.value.stringValue.filter(\.isNumber)
+                        if digits.count >= 7 { cache[digits] = name }
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.macContactsByDigits = cache
+                    log("Mac Contacts loaded: \(cache.count) phone entries")
+                    if !self.call.dialedNumber.isEmpty { self.applyCachedContactName(for: self.call.dialedNumber) }
+                }
+            } catch {
+                log("Mac Contacts load failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func applyCachedContactName(for number: String) {
+        let digits = number.filter(\.isNumber)
+        guard !digits.isEmpty else { return }
+        let name = macContactsByDigits[digits] ?? macContactsByDigits.first(where: { key, _ in
+            min(key.count, digits.count) >= 7 && (key.hasSuffix(digits) || digits.hasSuffix(key))
+        })?.value
+        if let name { call.name = name }
+    }
+
+    private func phoneContactName(for number: String) -> String? {
+        let digits = number.filter(\.isNumber)
+        guard !digits.isEmpty else { return nil }
+        return phoneContactsByDigits[digits]?.name ?? phoneContactsByDigits.first(where: { key, _ in
+            min(key.count, digits.count) >= 7 && (key.hasSuffix(digits) || digits.hasSuffix(key))
+        })?.value.name
+    }
+
+    private func macContactName(for number: String) -> String? {
+        let digits = number.filter(\.isNumber)
+        guard !digits.isEmpty else { return nil }
+        return macContactsByDigits[digits] ?? macContactsByDigits.first(where: { key, _ in
+            min(key.count, digits.count) >= 7 && (key.hasSuffix(digits) || digits.hasSuffix(key))
+        })?.value
+    }
+
+    private func loadPhoneContactsCache() {
+        guard let data = try? Data(contentsOf: phoneContactsFile) else { return }
+        if let cache = try? JSONDecoder().decode([String: PhoneContactRecord].self, from: data) {
+            phoneContactsByDigits = cache
+        } else if let oldCache = try? JSONDecoder().decode([String: String].self, from: data) {
+            phoneContactsByDigits = oldCache.mapValues { PhoneContactRecord(name: $0, dial: "") }
+        }
+        log("Phone contact cache loaded: \(phoneContactsByDigits.count) phone entries")
+    }
+
+    private func savePhoneContactsCache() {
+        guard let data = try? JSONEncoder().encode(phoneContactsByDigits) else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: phoneContactsFile, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: phoneContactsFile.path)
+    }
+
+    private func receivePhoneContacts(_ j: [String: Any]) {
+        if j["reset"] as? Bool == true { phoneContactsSyncBuffer = [:]; receivingPhoneContacts = true }
+        guard receivingPhoneContacts else { return }
+        for item in j["items"] as? [[String: String]] ?? [] {
+            let digits = (item["number"] ?? "").filter(\.isNumber)
+            let name = (item["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let dial = (item["dial"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if digits.count >= 7 && !name.isEmpty { phoneContactsSyncBuffer[digits] = PhoneContactRecord(name: name, dial: dial.isEmpty ? digits : dial) }
+        }
+        guard j["done"] as? Bool == true else { return }
+        receivingPhoneContacts = false
+        phoneContactsByDigits = phoneContactsSyncBuffer
+        phoneContactsSyncBuffer = [:]
+        savePhoneContactsCache()
+        log("Phone contacts synced: \(phoneContactsByDigits.count) phone entries")
+        if !call.callerNumber.isEmpty, let name = phoneContactName(for: call.callerNumber) { call.name = name }
+        refresh()
+    }
+
+    @objc func syncPhoneContacts() { send(["t": "sync_contacts"]) }
+
+    @objc func clearPhoneContacts() {
+        phoneContactsByDigits = [:]; phoneContactsSyncBuffer = [:]; receivingPhoneContacts = false
+        try? FileManager.default.removeItem(at: phoneContactsFile)
+        log("Phone contact cache cleared")
+        refresh()
+    }
+
+    @objc func showContactPicker() {
+        guard conn != nil else { return notice("Your phone isn't connected", "Connect Kitbridge to your phone before placing a call.") }
+        let entries = phoneContactsByDigits.map { PhoneContactEntry(key: $0.key, name: $0.value.name, dial: $0.value.dial) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        guard !entries.isEmpty else { return notice("Contacts aren't synced yet", "Open the Kitbridge phone app and turn on Sync contacts to Mac.") }
+        if let contactPickerWindow { contactPickerWindow.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 580),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "Kitbridge Contacts"
+        window.contentView = NSHostingView(rootView: PhoneContactPicker(entries: entries) { [weak self, weak window] entry in
+            window?.close()
+            self?.contactPickerWindow = nil
+            self?.confirmContactDial(entry.dial, name: entry.name)
+        })
+        window.center(); contactPickerWindow = window
+        NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Saved contacts share the same dialing implementation as direct number calls.
+    func confirmContactDial(_ number: String, name: String) {
+        guard conn != nil else { return notice("Your phone isn't connected", "Reconnect Kitbridge before placing a call.") }
+        guard number.range(of: #"^\+?[0-9 ().\-]{3,32}$"#, options: .regularExpression) != nil else {
+            return notice("This contact has an invalid number", "Choose another number saved for this contact.")
+        }
+        log("contact call requested: \(name)")
+        placeCall(number)
+    }
+    @objc func openAlertSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+    }
+
+    // MARK: calls
+
+    func showCall(_ j: [String: Any]) {
+        guard let id = j["id"] as? String else { return }
+        let state = j["state"] as? String ?? "ringing"
+        if state == "ended" {
+            if id == call.id || call.app == "Phone" { closeCall() }
+            return
+        }
+        let dialedNumber = call.id == macOutgoingCallID ? call.dialedNumber : ""
+        if call.id != id { call.pending = ""; call.audioLevel = 0 }
+        call.id = id; call.state = state
+        call.dialedNumber = dialedNumber
+        call.app = j["app"] as? String ?? "Phone"
+        let reportedName = j["name"] as? String ?? "Unknown"
+        call.callerNumber = j["number"] as? String ?? ""
+        let reportedDigits = reportedName.filter(\.isNumber)
+        let inferredNumber = call.callerNumber.isEmpty && (7...15).contains(reportedDigits.count) ? reportedName : call.callerNumber
+        let normalizedNameNumber = reportedName.replacingOccurrences(of: "[^0-9]", with: "", options: .regularExpression)
+        let normalizedDialedNumber = dialedNumber.replacingOccurrences(of: "[^0-9]", with: "", options: .regularExpression)
+        let genericName = ["phone", "unknown", "unknown caller", "incoming call", call.app.lowercased()].contains(reportedName.lowercased()) ||
+            (!normalizedDialedNumber.isEmpty && normalizedNameNumber == normalizedDialedNumber)
+        if let contactName = phoneContactName(for: inferredNumber) ?? macContactName(for: inferredNumber) { call.name = contactName }
+        else if !genericName && normalizedNameNumber.count < 7 { call.name = reportedName }
+        else if !inferredNumber.isEmpty { call.name = inferredNumber }
+        else if genericName && dialedNumber.isEmpty { call.name = call.app }
+        call.can = j["can"] as? [String] ?? []
+        if let b = j["photo"] as? String, let d = Data(base64Encoded: b) { call.photo = NSImage(data: d) }
+        if call.state == "active" {
+            call.pending = ""
+            if call.since == nil, let ms = j["since"] as? Double, ms > 0 { call.since = Date(timeIntervalSince1970: ms / 1000) }
+            else if call.since == nil { call.since = Date() }
+        } else { call.since = nil }
+        log("call \(state) from \(call.app); shape \((j["shape"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? "-")")
+        if call.state == "ringing" { startRing() } else { stopRing() }
+        if callAudioEnabled && call.state == "active" && audioProcess == nil { startCallAudio() }
+        presentCallPanel()
+    }
+
+    private func presentCallPanel() {
+        if callPanel != nil { return }
+        if let old = shownPanel {
+            old.alphaValue = 1; old.orderFrontRegardless(); callPanel = old; refresh(); return
+        }
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 372, height: 80), styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: false)
+        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
+        p.identifier = NSUserInterfaceItemIdentifier("kitbridge-call-panel")
+        p.level = .statusBar; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        p.isMovableByWindowBackground = true
+        let v = MovableHostingView(rootView: CallView(m: call, dashboard: dashboard,
+                                                 act: { [weak self] a in self?.callAct(a) },
+                                                 toggleMic: { [weak self] in self?.toggleMacMic() }))
+        v.movesWindowWithMouseDown = true
+        p.contentView = v
+        let size = v.fittingSize
+        if let f = NSScreen.main?.visibleFrame {
+            p.setFrame(NSRect(x: f.maxX - size.width - 14, y: f.maxY - size.height - 10, width: size.width, height: size.height), display: true)
+        }
+        // Keep the call panel visible even when Kitbridge is running as a background
+        // accessory. Window alpha animations can remain at zero until the app is
+        // activated, which makes an otherwise live call panel appear missing.
+        p.alphaValue = 1
+        p.orderFrontRegardless()
+        callPanel = p; shownPanel = p; refresh()
+    }
+
+    func callAct(_ a: String) {
+        stopRing()
+        call.pending = a == "answer" ? "Answering on your phone…" : a == "decline" ? "Declining…" : "Ending…"
+        if call.id == macOutgoingCallID && a == "hangup" {
+            endCurrentPhoneCallOverADB { [weak self] ok in
+                guard let self else { return }
+                if ok { self.closeCall() }
+                else { self.call.pending = "Couldn't reach the phone to end the call" }
+            }
+            return
+        }
+        send(["t": "callact", "id": call.id, "act": a])
+        if a != "answer" { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.closeCall() } }
+    }
+
+    /// End a Mac-initiated call without requiring a new phone app build. ADB's end-call key
+    /// is sent only when exactly one authorized Android device is connected.
+    private func runADBOnConnectedPhone(_ args: [String], completion: @escaping (Bool, String) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let candidates = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb", "/opt/homebrew/share/android-commandlinetools/platform-tools/adb"]
+            guard let adb = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+                return DispatchQueue.main.async { completion(false, "") }
+            }
+            func run(_ args: [String]) -> (Int32, String) {
+                let p = Process(), out = Pipe()
+                p.executableURL = URL(fileURLWithPath: adb); p.arguments = args
+                p.standardOutput = out; p.standardError = out
+                do { try p.run(); p.waitUntilExit() } catch { return (-1, "") }
+                return (p.terminationStatus, String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+            }
+            let (status, list) = run(["devices"])
+            let devices = list.split(whereSeparator: \.isNewline).compactMap { line -> String? in
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                return fields.count > 1 && fields[1] == "device" ? String(fields[0]) : nil
+            }
+            guard status == 0, devices.count == 1 else { return DispatchQueue.main.async { completion(false, "") } }
+            let (result, output) = run(["-s", devices[0]] + args)
+            DispatchQueue.main.async { completion(result == 0, output) }
+        }
+    }
+
+    private func endCurrentPhoneCallOverADB(completion: @escaping (Bool) -> Void) {
+        runADBOnConnectedPhone(["shell", "input", "keyevent", "KEYCODE_ENDCALL"]) { ok, _ in completion(ok) }
+    }
+
+    /// Uses the cached Mac Contacts list; refreshes it when no match is found.
+    private func lookupMacContact(_ number: String) {
+        applyCachedContactName(for: number)
+        if macContactsByDigits.isEmpty { loadMacContacts() }
+    }
+
+    func closeCall() {
+        stopRing()
+        stopCallAudio()
+        guard let p = callPanel else { return }
+        callPanel = nil; call.id = ""; call.dialedNumber = ""; call.callerNumber = ""; call.since = nil; call.audioLive = false; call.audioLevel = 0; refresh()
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; p.animator().alphaValue = 0 },
+                                             completionHandler: { [weak self] in if self?.callPanel == nil { p.orderOut(nil) } })
+    }
+
+    var callAudioEnabled: Bool { UserDefaults.standard.object(forKey: "macCallAudio") as? Bool ?? true }
+    var macMicMuted: Bool { UserDefaults.standard.object(forKey: "macMicMuted") as? Bool ?? false }
+
+    @objc func toggleCallAudio() {
+        let enabled = !callAudioEnabled
+        UserDefaults.standard.set(enabled, forKey: "macCallAudio")
+        if enabled, callPanel != nil, call.state == "active" { startCallAudio() } else if !enabled { stopCallAudio() }
+        refresh()
+    }
+
+    func startCallAudio() {
+        guard audioProcess == nil else { return }
+        guard let executable = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("KitbridgeAudio"),
+              FileManager.default.isExecutableFile(atPath: executable.path) else {
+            call.audioStatus = "Audio helper missing; rebuild Kitbridge"
+            return
+        }
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = executable
+        var environment = ProcessInfo.processInfo.environment
+        environment["KITBRIDGE_MUTE_PHONE_MIC"] = (UserDefaults.standard.object(forKey: "mutePhoneMicForMacAudio") as? Bool ?? true) ? "1" : "0"
+        environment["KITBRIDGE_MUTE_MAC_MIC"] = macMicMuted ? "1" : "0"
+        if let phoneADBAddress { environment["KITBRIDGE_PHONE_ADDRESS"] = phoneADBAddress }
+        audioFailureReason = nil
+        process.environment = environment
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = output
+        output.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let text = String(data: data, encoding: .utf8), let process else { return }
+            let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+            DispatchQueue.main.async {
+                guard self?.audioProcess === process else { return }
+                for line in lines {
+                    if line.hasPrefix("STATUS ") {
+                        self?.call.audioStatus = String(line.dropFirst(7))
+                        if line.hasPrefix("STATUS Talking through this Mac") {
+                            self?.call.audioLive = true
+                        } else if line.hasPrefix("STATUS Mac audio ready") {
+                            self?.call.audioLive = false
+                            self?.call.audioLevel = 0
+                        }
+                    }
+                    else if line.hasPrefix("WARNING ") { self?.call.audioStatus = String(line.dropFirst(8)) }
+                    else if line.hasPrefix("ERROR ") {
+                        let reason = String(line.dropFirst(6))
+                        self?.audioFailureReason = reason
+                        self?.call.audioStatus = reason
+                    }
+                    else if line.hasPrefix("LEVEL ") {
+                        let levels = line.split(separator: " ").dropFirst().compactMap { Double($0) }
+                        if levels.count >= 2 { self?.call.audioLevel = max(levels[0], levels[1]) }
+                    }
+                    if !line.hasPrefix("LEVEL ") { log("call audio: \(line.prefix(240))") }
+                }
+            }
+        }
+        process.terminationHandler = { [weak self, weak process] ended in
+            DispatchQueue.main.async {
+                guard let self, let process, self.audioProcess === process else { return }
+                self.audioProcess = nil; self.audioInput = nil
+                if ended.terminationStatus != 0 {
+                    self.call.audioStatus = self.audioFailureReason ?? "Mac call audio stopped; check Wi-Fi debugging and the phone connection"
+                }
+            }
+        }
+        do {
+            try process.run()
+            audioProcess = process; audioInput = input
+            call.audioStatus = "Connecting Mac audio…"
+        } catch {
+            call.audioStatus = "Couldn't start Mac call audio"
+            log("call audio launch failed: \(error.localizedDescription)")
+        }
+    }
+
+    func toggleMutePhoneMic() {
+        let value = !(UserDefaults.standard.object(forKey: "mutePhoneMicForMacAudio") as? Bool ?? true)
+        UserDefaults.standard.set(value, forKey: "mutePhoneMicForMacAudio")
+        refresh()
+    }
+
+    func toggleMacMic() {
+        let muted = !macMicMuted
+        UserDefaults.standard.set(muted, forKey: "macMicMuted")
+        call.macMicMuted = muted
+        dashboard.macMicMuted = muted
+        refresh()
+    }
+
+    func stopCallAudio() {
+        guard let process = audioProcess else { return }
+        audioProcess = nil
+        call.audioStatus = ""
+        if let input = audioInput {
+            try? input.fileHandleForWriting.write(contentsOf: Data("stop\n".utf8))
+            try? input.fileHandleForWriting.close()
+        }
+        audioInput = nil
+        DispatchQueue.global(qos: .utility).async {
+            let limit = Date().addingTimeInterval(3)
+            while process.isRunning && Date() < limit { Thread.sleep(forTimeInterval: 0.05) }
+            if process.isRunning { process.terminate() }
+        }
+    }
+
+    func startRing() {
+        guard ring == nil else { return }
+        let url = URL(fileURLWithPath: "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/Opening.m4r")
+        ring = NSSound(contentsOf: url, byReference: true) ?? NSSound(named: "Glass")
+        ring?.loops = true; ring?.play()
+    }
+    func stopRing() { ring?.stop(); ring = nil }
+
+    func notice(_ title: String, _ body: String) {
+        let c = UNMutableNotificationContent(); c.title = title; c.body = body
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+    }
+
+    /// Dial on the phone, always after you confirm on the Mac (phone links can come from any app or web page).
+    func confirmDial(_ raw: String) {
+        // Only plain phone numbers: no * or #, which would make a link a USSD/MMI code (e.g. call forwarding).
+        var number = raw.hasPrefix("tel:") ? String(raw.dropFirst(4)) : raw
+        number = (number.removingPercentEncoding ?? number).components(separatedBy: CharacterSet(charactersIn: ";?")).first ?? ""
+        guard number.range(of: #"^\+?[0-9 ().\-]{3,32}$"#, options: .regularExpression) != nil else {
+            return notice("That link isn't a phone number", "Kitbridge only calls plain numbers, not codes with * or #.")
+        }
+        guard conn != nil else { return notice("Your phone isn't connected", "Kitbridge needs your phone on the same Wi-Fi.") }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Call \(number)?"
+        a.informativeText = "Your phone (\(phone)) will place the call. Talk on your phone or its earbuds."
+        a.addButton(withTitle: "Call"); a.addButton(withTitle: "Cancel")
+        // Return means Cancel here: a link fired while you're typing must never turn Enter into a call.
+        a.buttons[0].keyEquivalent = ""; a.buttons[1].keyEquivalent = "\r"
+        if a.runModal() == .alertFirstButtonReturn { placeCall(number) }
+    }
+
+    func placeCall(_ n: String) {
+        call.id = macOutgoingCallID; call.dialedNumber = n; call.callerNumber = n; call.name = phoneContactName(for: n) ?? macContactName(for: n) ?? n; call.app = "Phone"
+        call.state = "dialing"; call.can = []; call.photo = nil; call.since = nil; call.audioLive = false; call.pending = ""
+        recordRecentCall(number: n, direction: "outgoing")
+        presentCallPanel()
+        lookupMacContact(n)
+        log("dial sent"); send(["t": "dial", "number": n])
+    }
+
+    @objc func askDiag() { log("diagnostics requested"); send(["t": "diag"]) }
+
+    @objc func askNumber() {
+        showMainWindow()
+    }
+
+    func placeNumberFromPad(_ raw: String) {
+        let number = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard conn != nil else { return notice("Your phone isn't connected", "Reconnect Kitbridge to place a call.") }
+        guard number.range(of: #"^\+?[0-9*# ().\-]{3,32}$"#, options: .regularExpression) != nil,
+              number.filter(\.isNumber).count >= 3 else {
+            return notice("Enter a valid phone number", "Use the keypad to enter the number, then tap Call.")
+        }
+        placeCall(number)
+    }
+
+    /// Makes Kitbridge open tel: links (macOS asks you to confirm).
+    @objc func claimTel() {
+        NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpenURLsWithScheme: "tel") { [weak self] _ in
+            DispatchQueue.main.async { self?.refresh() }
+        }
+    }
+
+    func application(_ app: NSApplication, open urls: [URL]) {
+        urls.filter { $0.scheme == "tel" }.forEach { confirmDial($0.absoluteString) }
+    }
+
+    @objc func toggleClip() { syncClipboard.toggle(); UserDefaults.standard.set(syncClipboard, forKey: "clip"); refresh() }
+    @objc func copyPair() {
+        // Contains the secret: marked concealed so clipboard managers (and our own sync) skip it.
+        pb.clearContents()
+        pb.setString("adb shell am start -n com.harshkit.phonebridge/.PairActivity --es key \(keyHex)", forType: .string)
+        pb.setString("", forType: .init("org.nspasteboard.ConcealedType"))
+        lastChange = pb.changeCount
+    }
+
+    // MARK: network
+
+    // Protocol v2 — see Bridge.kt for the full description. The paired key only authenticates
+    // a fresh X25519 exchange; messages use a per-connection key and strict counters (no replays).
+    func read(_ s: Session) {
+        s.c.receive(minimumIncompleteLength: 4, maximumLength: 4) { [unowned self] d, _, _, _ in
+            guard let d, d.count == 4 else { return drop(s) }
+            let n = Int(d.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
+            guard (28...(s.authed ? maxFrame : 1024)).contains(n) else { return drop(s) } // unauthenticated: tiny frames only
+            s.c.receive(minimumIncompleteLength: n, maximumLength: n) { [unowned self] body, _, _, _ in
+                guard let body, body.count == n, frame(s, body) else { return drop(s) }
+                read(s)
+            }
+        }
+    }
+
+    /// Returns false to drop the connection: wrong key, tampering, replay or reordering.
+    func frame(_ s: Session, _ body: Data) -> Bool {
+        guard let sk = s.key else {
+            // Handshake: the phone's ephemeral key, sealed with the paired key.
+            guard let box = try? AES.GCM.SealedBox(combined: body),
+                  let phonePub = try? AES.GCM.open(box, using: key), // wrong key = stranger
+                  let peer = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: phonePub) else { return false }
+            let eph = Curve25519.KeyAgreement.PrivateKey()
+            let macPub = eph.publicKey.rawRepresentation
+            guard let reply = try? AES.GCM.seal(macPub, using: key).combined,
+                  let secret = try? eph.sharedSecretFromKeyAgreement(with: peer) else { return false }
+            s.key = secret.hkdfDerivedSymmetricKey(using: SHA256.self, salt: key.withUnsafeBytes { Data($0) },
+                                                   sharedInfo: Data("phonebridge-v2".utf8) + phonePub + macPub, outputByteCount: 32)
+            write(s, reply)
+            return true
+        }
+        guard body.prefix(12) == nonce(toMac, s.rx), // only the next message in order is accepted
+              let box = try? AES.GCM.SealedBox(combined: body),
+              let plain = try? AES.GCM.open(box, using: sk),
+              let j = try? JSONSerialization.jsonObject(with: plain) as? [String: Any] else { return false }
+        s.rx += 1
+        if !s.authed { s.authed = true; pending.removeAll { $0 === s } }
+        if conn !== s {
+            conn?.c.cancel(); conn = s
+            phoneADBAddress = adbAddress(for: s.c.endpoint)
+            refresh(); send(["t": "hello", "name": Host.current().localizedName ?? "Mac"])
+        }
+        handle(j)
+        return true
+    }
+
+    func drop(_ s: Session) {
+        s.c.cancel()
+        pending.removeAll { $0 === s }
+        if conn === s {
+            conn = nil
+            phone = ""
+            battery = nil; charging = false
+            if call.id == macOutgoingCallID { closeCall() }
+            refresh()
+        }
+    }
+
+    func write(_ s: Session, _ f: Data) {
+        var len = UInt32(f.count).bigEndian
+        s.c.send(content: Data(bytes: &len, count: 4) + f, completion: .contentProcessed { [unowned self] e in
+            if e != nil { drop(s) }
+        })
+    }
+
+    func send(_ j: [String: Any]) {
+        guard let s = conn, let sk = s.key, let plain = try? JSONSerialization.data(withJSONObject: j),
+              let n = try? AES.GCM.Nonce(data: nonce(toPhone, s.tx)),
+              let sealed = try? AES.GCM.seal(plain, using: sk, nonce: n).combined else { return }
+        s.tx += 1
+        write(s, sealed)
+    }
+
+    private func adbAddress(for endpoint: NWEndpoint) -> String? {
+        guard case .hostPort(let host, _) = endpoint else { return nil }
+        let address = String(describing: host).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !address.isEmpty, address != "localhost", address != "127.0.0.1" else { return nil }
+        return address.contains(":") ? "[\(address)]:5555" : "\(address):5555"
+    }
+
+    func handle(_ j: [String: Any]) {
+        switch j["t"] as? String {
+        case "ping":
+            send(["t": "pong", "ts": j["ts"] ?? 0])
+        case "battery":
+            battery = j["level"] as? Int; charging = j["charging"] as? Bool ?? false; refresh()
+        case "call":
+            showCall(j)
+        case "contacts":
+            receivePhoneContacts(j)
+        case "history":
+            if j["kind"] as? String == "calls" { receiveRecentCalls(j["items"], source: j["source"] as? String) }
+        case "callacted":
+            if j["ok"] as? Bool != true, (j["id"] as? String) == call.id { call.pending = "Couldn't reach the phone's call buttons" }
+        case "dialed":
+            let how = j["how"] as? String ?? (j["ok"] as? Bool == true ? "placed" : "error")
+            log("dial result: \(how)")
+            if how == "placed" && call.id == macOutgoingCallID {
+                call.can = ["hangup"]
+            }
+            if how == "notified" { notice("Tap the notification on your phone to call",
+                "For one-click calling, open Kitbridge on your phone and tap Allow next to \"Call from your Mac\".") }
+            if how == "error" { notice("Couldn't start the call", "Check that Kitbridge is running on your phone.") }
+            if (how == "notified" || how == "error") && call.id == macOutgoingCallID { closeCall() }
+        case "hello":
+            phone = j["name"] as? String ?? "Phone"; phoneVersion = j["version"] as? String ?? "older than 1.4"
+            log("phone hello: \(phone), Kitbridge \(phoneVersion)")
+            refresh()
+        case "diag":
+            let f = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Kitbridge-phone.log")
+            let state = (j["state"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys, .prettyPrinted]) }
+            let text = "Phone diagnostics \(Date())\n" + (state.map { String(decoding: $0, as: UTF8.self) } ?? "") + "\n\n" + (j["log"] as? String ?? "")
+            try? text.write(to: f, atomically: true, encoding: .utf8)
+            log("phone diagnostics saved to Kitbridge-phone.log")
+        case "notif":
+            guard let id = j["id"] as? String else { return }
+            log("notification received from phone: \(j["app"] as? String ?? "?")")
+            let app = j["app"] as? String ?? "", title = j["title"] as? String ?? "", text = j["text"] as? String ?? ""
+            // Android re-posts the same notification often, and every reconnect re-sends recent ones.
+            guard seen[id]?.hasPrefix(fingerprint(title + text)) != true else { return }
+            remember(id, title + text)
+            storeNotification(KitbridgeNotification(id: id, app: app, title: title, text: text, receivedAt: Date()))
+            let content = UNMutableNotificationContent()
+            content.title = title.isEmpty ? app : title
+            content.subtitle = title.isEmpty ? "" : app
+            content.body = text
+            content.sound = .default
+            if j["cat"] as? String == "call" { content.interruptionLevel = .timeSensitive }
+            if j["reply"] as? Bool == true { content.categoryIdentifier = "reply"; content.userInfo = ["id": id] }
+            content.threadIdentifier = j["pkg"] as? String ?? app // group alerts per app, like the phone does
+            // The phone draws the picture: sender's photo with the app badge, or the app's icon.
+            if let b = j["photo"] as? String, let d = Data(base64Encoded: b) {
+                let f = FileManager.default.temporaryDirectory.appendingPathComponent("pb-\(UUID().uuidString).png")
+                if (try? d.write(to: f)) != nil, let a = try? UNNotificationAttachment(identifier: "photo", url: f) { content.attachments = [a] }
+                else { try? FileManager.default.removeItem(at: f) }
+            }
+            if let code = findCode(title + " " + text) {
+                setClip(code)
+                pb.setString("", forType: .init("org.nspasteboard.TransientType")) // clipboard managers: don't keep codes in history
+                lastChange = pb.changeCount
+                content.subtitle = "Code \(code) copied — press ⌘V"
+            }
+            let tmp = content.attachments.first?.url
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { e in
+                if e != nil, let tmp { try? FileManager.default.removeItem(at: tmp) } // on success macOS has moved it
+                log("showing notification from \(app)" + (e.map { " — failed: \($0.localizedDescription)" } ?? ""))
+            }
+        case "otp": // full SMS text, sent only so codes Android hides from listeners can still be copied
+            let text = j["text"] as? String ?? ""
+            guard let code = findCode(text) else { return }
+            setClip(code)
+            pb.setString("", forType: .init("org.nspasteboard.TransientType"))
+            lastChange = pb.changeCount
+            let content = UNMutableNotificationContent()
+            content.title = "Code \(code) copied — press ⌘V"
+            content.subtitle = j["from"] as? String ?? ""
+            content.body = text
+            content.sound = .default
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "otp-\(code)", content: content, trigger: nil))
+        case "replied":
+            guard j["ok"] as? Bool != true else { return } // success is silent, like Messages on a Mac
+            let content = UNMutableNotificationContent()
+            content.title = "Couldn't send your reply"
+            content.body = "Open the app on your phone to reply."
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        case "notif_rm":
+            guard let id = j["id"] as? String else { return }
+            if id == call.id { closeCall() }
+            removeStoredNotification(id)
+            removeStoredNotification(id)
+            // Keep the fingerprint: apps often remove and re-post the same notification when refreshing it.
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        case "clip":
+            log("clipboard from phone: " + (j["text"] != nil ? "text" : "image"))
+            guard syncClipboard else { return }
+            if let t = j["text"] as? String { setClip(t) }
+            else if let b = j["img"] as? String, let d = Data(base64Encoded: b), let png = sdrPNG(d) {
+                let item = NSPasteboardItem()
+                item.setData(png, forType: .png) // what most apps paste: true colours, upright
+                if let src = CGImageSourceCreateWithData(d as CFData, nil), let t = CGImageSourceGetType(src) as String?,
+                   t != UTType.png.identifier { item.setData(d, forType: .init(t)) } // untouched original (keeps HDR) for apps that want it
+                pb.clearContents(); pb.writeObjects([item]); lastChange = pb.changeCount
+            }
+        default: break
+        }
+    }
+
+    // MARK: clipboard
+
+    func setClip(_ s: String) {
+        pb.clearContents(); pb.setString(s, forType: .string); lastChange = pb.changeCount
+    }
+
+    func pollClipboard() {
+        guard pb.changeCount != lastChange else { return }
+        lastChange = pb.changeCount
+        guard syncClipboard, conn != nil else { return }
+        let types = pb.types ?? []
+        // Password managers mark secrets; those never leave the Mac.
+        if types.contains(where: { ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"].contains($0.rawValue) }) { return }
+        if let s = pb.string(forType: .string) {
+            send(["t": "clip", "text": s])
+        } else if let d = pb.data(forType: .png) ?? pb.data(forType: .init(UTType.jpeg.identifier))
+                    ?? pb.data(forType: .init(UTType.heic.identifier)).flatMap(sdrPNG)
+                    ?? pb.data(forType: .tiff).flatMap(sdrPNG), d.count < 20_000_000 {
+            // The original PNG/JPEG bytes when the clipboard has them (no re-encode); otherwise a standard-range PNG.
+            send(["t": "clip", "img": d.base64EncodedString()])
+        }
+    }
+
+    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        if let t = r as? UNTextInputNotificationResponse, let id = t.notification.request.content.userInfo["id"] as? String,
+           !t.userText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            DispatchQueue.main.async { [self] in
+                guard conn != nil else {
+                    let content = UNMutableNotificationContent()
+                    content.title = "Your reply wasn't sent"
+                    content.body = "Your phone isn't connected right now."
+                    return UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+                }
+                send(["t": "reply", "id": id, "text": t.userText])
+            }
+        }
+        done()
+    }
+
+    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .sound, .list])
+    }
+}
+
+/// A borderless NSPanel does not reliably honor isMovableByWindowBackground when
+/// hosted SwiftUI controls cover its content. Native AppKit dragging keeps movement
+/// smooth and leaves button hit testing intact.
+private final class MovableHostingView<Content: View>: NSHostingView<Content> {
+    var movesWindowWithMouseDown = false
+    override var mouseDownCanMoveWindow: Bool { movesWindowWithMouseDown }
+}
+
+if CommandLine.arguments.dropFirst().first == "--test" {
+    assert(findCode("Your OTP is 482913. Do not share") == "482913")
+    assert(findCode("G-123456 is your Google verification code") == "123456")
+    assert(findCode("Use 734 821 to sign in") == "734821")
+    assert(findCode("Paid ₹1500 at Swiggy") == nil)
+    assert(findCode("Meeting at 1030") == nil)
+    print("ok"); exit(0)
+}
+
+let app = NSApplication.shared
+let bridge = Bridge()
+app.delegate = bridge
+app.setActivationPolicy(.regular)
+app.run()

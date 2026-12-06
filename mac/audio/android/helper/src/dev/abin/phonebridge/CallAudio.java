@@ -1,0 +1,80 @@
+package dev.abin.phonebridge;
+
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.AudioTrack;
+import android.media.MediaRecorder;
+
+/**
+ * The two halves of a cellular call's audio, as the shell user can reach them:
+ * the downlink (what the caller says) through the VOICE_DOWNLINK capture
+ * source, and the uplink (what the caller hears) through the call-assistant
+ * usage flagged for call redirection, which is how
+ * AudioManager#getCallUplinkInjectionAudioTrack builds its track for cellular
+ * calls. The shell user holds CALL_AUDIO_INTERCEPTION on Android 13 and later.
+ */
+final class CallAudio {
+    /** AudioAttributes.USAGE_CALL_ASSISTANT, a system usage outside the public SDK. */
+    private static final int USAGE_CALL_ASSISTANT = 17;
+
+    private CallAudio() {
+    }
+
+    static AudioRecord openDownlink() throws Exception {
+        AudioFormat format = new AudioFormat.Builder()
+                .setSampleRate(Protocol.SAMPLE_RATE)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build();
+        int minimum = AudioRecord.getMinBufferSize(Protocol.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        AudioRecord record = new AudioRecord.Builder()
+                .setContext(ShellRuntime.install())
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_DOWNLINK)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(Math.max(minimum, Protocol.FRAME_BYTES * 8))
+                .build();
+        if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+            record.release();
+            throw new IllegalStateException("the call downlink can't be captured on this phone");
+        }
+        return record;
+    }
+
+    static AudioTrack openUplink(int bufferBytes) throws Exception {
+        AudioAttributes.Builder attributes = new AudioAttributes.Builder()
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH);
+        AudioAttributes.Builder.class.getMethod("setSystemUsage", int.class)
+                .invoke(attributes, USAGE_CALL_ASSISTANT);
+        AudioAttributes.Builder.class.getMethod("setForCallRedirection").invoke(attributes);
+        AudioFormat format = new AudioFormat.Builder()
+                .setSampleRate(Protocol.SAMPLE_RATE)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build();
+        int minimum = AudioTrack.getMinBufferSize(Protocol.SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        AudioTrack track = new AudioTrack.Builder()
+                .setContext(ShellRuntime.install())
+                .setAudioAttributes(attributes.build())
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(Math.max(minimum, bufferBytes))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build();
+        if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+            track.release();
+            throw new IllegalStateException("audio can't be played into calls on this phone");
+        }
+        return track;
+    }
+
+    /** Mutes or unmutes the phone's own microphone; returns the previous state. */
+    static boolean setPhoneMicMuted(boolean muted) throws Exception {
+        AudioManager audioManager = ShellRuntime.install().getSystemService(AudioManager.class);
+        boolean previous = audioManager.isMicrophoneMute();
+        audioManager.setMicrophoneMute(muted);
+        return previous;
+    }
+}
