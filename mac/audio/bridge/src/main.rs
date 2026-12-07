@@ -45,6 +45,10 @@ fn run() -> Result<(), String> {
         while let Ok(command) = commands.try_recv() {
             if command.trim() == "stop" { session.stop(); return Ok(()); }
             if let Some(route) = command.trim().strip_prefix("route ") { session.set_route(route); }
+            if let Some(path) = command.trim().strip_prefix("record-start ") {
+                if !path.is_empty() { session.record_start(path.into()); }
+            }
+            if command.trim() == "record-stop" { session.record_stop(); }
         }
         match received.recv_timeout(Duration::from_millis(250)) {
             Ok(SessionEvent::Connecting { step }) => println!("STATUS {step}"),
@@ -52,6 +56,10 @@ fn run() -> Result<(), String> {
             Ok(SessionEvent::Live { via }) => println!("STATUS Talking through this Mac over {}", via.label()),
             Ok(SessionEvent::Level { microphone, caller }) => println!("LEVEL {microphone:.3} {caller:.3}"),
             Ok(SessionEvent::Warning { message }) => println!("WARNING {message}"),
+            Ok(SessionEvent::Recording { active, error }) => {
+                if let Some(error) = error { println!("RECORDING ERROR {error}"); }
+                else { println!("RECORDING {}", if active { "STARTED" } else { "STOPPED" }); }
+            }
             Ok(SessionEvent::Stopped { error }) => {
                 if let Some(error) = error { return Err(error); }
                 return Ok(());

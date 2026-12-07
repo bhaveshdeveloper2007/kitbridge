@@ -58,3 +58,16 @@ reconnect cannot unexpectedly lock the Mac in response to an old tap.
 - Display the latest decoded frame and microphone level in Kitbridge on the Mac. Do not claim Zoom/FaceTime camera or system-microphone support until the separate Apple system extensions are implemented, signed, approved, and tested.
 - Use CameraX 1.5.2 to keep the build compatible with the repo's Android API 35 compile SDK without adding a new SDK platform/license requirement.
 
+
+
+## 2026-12-07: use Android Telecom for optional advanced call controls
+
+- Add a user-selected `ROLE_DIALER` / `InCallService` path. Keep the existing
+  notification and basic-call route available unless the user selects Kitbridge
+  as their phone app. Publish only Telecom capabilities the current call reports.
+- Add call controls for DTMF, hold/resume, second-call placement and conference
+  merge; carrier/network support remains call-specific. Include a phone-side call
+  screen and ringtone for the selected-dialer path.
+- Add explicit local WAV call recording on Mac audio only, preceded by a notice
+  to inform participants and obtain consent. Stop recording on route change or
+  call end; do not upload recordings.

@@ -41,3 +41,11 @@
 Add feature-specific automated tests and exact device steps here as each phase
 is implemented. No feature is considered verified merely because it compiles.
 
+
+- [x] Rust call-audio recorder path: `cargo check --manifest-path mac/audio/Cargo.toml` → success.
+- [x] macOS app bundle: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer SKIP_INSTALL=1 SKIP_TESTS=1 ./build.sh` → signed bundle built.
+- [x] Android advanced dialer-role implementation: clean `./gradlew assembleDebug` → success (Android Telecom APIs report deprecation warnings).
+- [x] `git diff --check` → no whitespace errors.
+- [ ] **Needs human test:** enable advanced call controls on V2437, answer and place a real call; verify Mac mute/routing, DTMF tones, hold/resume, add a second number, merge when carrier offers it, and confirm the phone remains usable for incoming calls.
+- [ ] Android installation could not be completed in this session: the USB device disconnected and ADB reported no attached devices after retry. The built release APK is at `android/app/build/outputs/apk/release/app-release.apk`.
+- [ ] **Needs human test:** with a second participant informed and consenting, route a live call through Mac, record, stop, inspect and play the saved WAV; verify stop on hold, route change and hangup.

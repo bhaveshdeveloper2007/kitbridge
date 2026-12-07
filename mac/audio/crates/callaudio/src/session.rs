@@ -4,12 +4,16 @@
 //! caller and sends the microphone into the call, and closes them again when
 //! the call ends. The session thread owns the audio streams.
 
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -53,6 +57,7 @@ pub enum SessionEvent {
     /// Audio flows, but something is missing or degraded.
     Warning { message: String },
     Stopped { error: Option<String> },
+    Recording { active: bool, error: Option<String> },
 }
 
 type Events = Arc<dyn Fn(SessionEvent) + Send + Sync>;
@@ -63,6 +68,9 @@ enum Input {
     CallLive(bool),
     PhoneGone(Result<(), String>),
     Route(String),
+    Caller(Vec<u8>),
+    RecordStart(PathBuf),
+    RecordStop,
 }
 
 pub struct Session {
@@ -103,6 +111,9 @@ impl Session {
             let _ = self.control.try_send(Input::Route(route.to_owned()));
         }
     }
+
+    pub fn record_start(&self, path: PathBuf) { let _ = self.control.try_send(Input::RecordStart(path)); }
+    pub fn record_stop(&self) { let _ = self.control.try_send(Input::RecordStop); }
 
     fn halt(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -150,6 +161,7 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands
     events(SessionEvent::Ready { via });
 
     let mut live: Option<LiveAudio> = None;
+    let mut recorder: Option<WavRecorder> = None;
     let mut microphone_level = 0.0f32;
     let mut caller_level = 0.0f32;
     let mut last_level_event = std::time::Instant::now();
@@ -157,18 +169,32 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands
         if stop.load(Ordering::SeqCst) {
             break Ok(());
         }
-        while let Ok(Input::Route(route)) = commands.try_recv() {
-            protocol::write_frame(&mut link, protocol::ROUTE, route.as_bytes())
-                .map_err(|error| format!("Couldn't switch call audio: {error}"))?;
-            if route != "mac" && live.take().is_some() {
-                events(SessionEvent::Ready { via });
+        while let Ok(command) = commands.try_recv() {
+            match command {
+                Input::Route(route) => {
+                    protocol::write_frame(&mut link, protocol::ROUTE, route.as_bytes())
+                        .map_err(|error| format!("Couldn't switch call audio: {error}"))?;
+                    if route != "mac" {
+                        if live.take().is_some() { events(SessionEvent::Ready { via }); }
+                        stop_recording(&mut recorder, events);
+                    }
+                }
+                Input::RecordStart(path) => {
+                    stop_recording(&mut recorder, events);
+                    match WavRecorder::create(path) {
+                        Ok(writer) => { recorder = Some(writer); events(SessionEvent::Recording { active: true, error: None }); }
+                        Err(error) => events(SessionEvent::Recording { active: false, error: Some(format!("Couldn't start call recording: {error}")) }),
+                    }
+                }
+                Input::RecordStop => stop_recording(&mut recorder, events),
+                _ => {}
             }
         }
         match received.recv_timeout(POLL) {
             Ok(Input::Microphone(chunk)) => {
                 microphone_level = if config.mute_mac_mic { 0.0 } else { rms(&chunk) };
                 if let Some(audio) = &mut live {
-                    if let Err(error) = audio.send(&mut link, &chunk, config.mute_mac_mic) {
+                    if let Err(error) = audio.send(&mut link, &chunk, config.mute_mac_mic, recorder.as_mut()) {
                         break Err(error);
                     }
                 }
@@ -184,6 +210,9 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands
                     last_level_event = std::time::Instant::now();
                 }
             }
+            Ok(Input::Caller(pcm)) => if let Some(writer) = recorder.as_mut() {
+                if let Err(error) = writer.push_caller(&pcm) { stop_recording(&mut recorder, events); events(SessionEvent::Recording { active: false, error: Some(format!("Call recording stopped: {error}")) }); }
+            },
             Ok(Input::CallLive(true)) if live.is_none() => {
                 match LiveAudio::open(config, &playback, via.buffer_ms(), inputs.clone(), events) {
                     Ok(audio) => {
@@ -197,19 +226,25 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands
                 if live.take().is_some() {
                     events(SessionEvent::Ready { via });
                 }
+                stop_recording(&mut recorder, events);
             }
             Ok(Input::CallLive(true)) => {}
             Ok(Input::PhoneGone(result)) => break result,
+            Ok(Input::RecordStart(_)) | Ok(Input::RecordStop) => {},
             Ok(Input::Route(route)) => {
                 protocol::write_frame(&mut link, protocol::ROUTE, route.as_bytes())
                     .map_err(|error| format!("Couldn't switch call audio: {error}"))?;
-                if route != "mac" && live.take().is_some() { events(SessionEvent::Ready { via }); }
+                if route != "mac" {
+                    if live.take().is_some() { events(SessionEvent::Ready { via }); }
+                    stop_recording(&mut recorder, events);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break Err("The audio reader stopped.".to_owned()),
         }
     };
 
+    stop_recording(&mut recorder, events);
     drop(live);
     if let Err(error) = protocol::write_frame(&mut link, protocol::QUIT, &[]) {
         log::debug!("logName=quitNotSent, error={error}");
@@ -295,7 +330,7 @@ impl LiveAudio {
         })
     }
 
-    fn send(&mut self, link: &mut TcpStream, chunk: &[f32], muted: bool) -> Result<(), String> {
+    fn send(&mut self, link: &mut TcpStream, chunk: &[f32], muted: bool, mut recorder: Option<&mut WavRecorder>) -> Result<(), String> {
         if muted {
             self.pending.clear();
             self.pending.resize(protocol::FRAME_SAMPLES, 0.0);
@@ -305,10 +340,88 @@ impl LiveAudio {
         while self.pending.len() >= protocol::FRAME_SAMPLES {
             let pcm = protocol::f32_to_pcm16(&self.pending[..protocol::FRAME_SAMPLES]);
             self.pending.drain(..protocol::FRAME_SAMPLES);
+            if let Some(writer) = recorder.as_deref_mut() { writer.push_microphone(&pcm)?; }
             protocol::write_frame(link, protocol::UPLINK, &pcm)
                 .map_err(|error| format!("The audio link broke: {error}"))?;
         }
         Ok(())
+    }
+}
+
+fn stop_recording(recorder: &mut Option<WavRecorder>, events: &Events) {
+    let Some(mut writer) = recorder.take() else { return };
+    match writer.finish() {
+        Ok(()) => events(SessionEvent::Recording { active: false, error: None }),
+        Err(error) => events(SessionEvent::Recording { active: false, error: Some(format!("Couldn't finalize call recording: {error}")) }),
+    }
+}
+
+struct TimedPcm {
+    at: Instant,
+    samples: Vec<i16>,
+}
+
+/// Explicitly started, local-only stereo WAV recording (caller left, Mac microphone right).
+struct WavRecorder {
+    file: File,
+    caller: VecDeque<TimedPcm>,
+    microphone: VecDeque<TimedPcm>,
+    data_bytes: u32,
+}
+
+impl WavRecorder {
+    fn create(path: PathBuf) -> Result<Self, String> {
+        let mut file = File::create(path).map_err(|error| error.to_string())?;
+        file.write_all(&[0; 44]).map_err(|error| error.to_string())?;
+        Ok(Self { file, caller: VecDeque::new(), microphone: VecDeque::new(), data_bytes: 0 })
+    }
+
+    fn push_caller(&mut self, pcm: &[u8]) -> Result<(), String> { self.push(pcm, true) }
+    fn push_microphone(&mut self, pcm: &[u8]) -> Result<(), String> { self.push(pcm, false) }
+
+    fn push(&mut self, pcm: &[u8], caller: bool) -> Result<(), String> {
+        let samples: Vec<i16> = pcm.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]])).collect();
+        let queue = if caller { &mut self.caller } else { &mut self.microphone };
+        for frame in samples.chunks(protocol::FRAME_SAMPLES) {
+            if frame.len() == protocol::FRAME_SAMPLES {
+                queue.push_back(TimedPcm { at: Instant::now(), samples: frame.to_vec() });
+            }
+        }
+        self.flush(false)
+    }
+
+    fn flush(&mut self, force: bool) -> Result<(), String> {
+        loop {
+            let caller_ready = self.caller.front().is_some_and(|frame| force || frame.at.elapsed() >= Duration::from_millis(40));
+            let mic_ready = self.microphone.front().is_some_and(|frame| force || frame.at.elapsed() >= Duration::from_millis(40));
+            let (left, right) = match (self.caller.front(), self.microphone.front()) {
+                (Some(_), Some(_)) => (self.caller.pop_front().unwrap().samples, self.microphone.pop_front().unwrap().samples),
+                (Some(_), None) if caller_ready => (self.caller.pop_front().unwrap().samples, vec![0; protocol::FRAME_SAMPLES]),
+                (None, Some(_)) if mic_ready => (vec![0; protocol::FRAME_SAMPLES], self.microphone.pop_front().unwrap().samples),
+                _ => break,
+            };
+            let mut stereo = Vec::with_capacity(protocol::FRAME_SAMPLES * 4);
+            for (caller, microphone) in left.iter().zip(right.iter()) {
+                stereo.extend_from_slice(&caller.to_le_bytes());
+                stereo.extend_from_slice(&microphone.to_le_bytes());
+            }
+            self.file.write_all(&stereo).map_err(|error| error.to_string())?;
+            self.data_bytes = self.data_bytes.saturating_add(stereo.len() as u32);
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        self.flush(true)?;
+        let mut header = Vec::with_capacity(44);
+        header.extend_from_slice(b"RIFF"); header.extend_from_slice(&self.data_bytes.saturating_add(36).to_le_bytes());
+        header.extend_from_slice(b"WAVEfmt "); header.extend_from_slice(&16u32.to_le_bytes());
+        header.extend_from_slice(&1u16.to_le_bytes()); header.extend_from_slice(&2u16.to_le_bytes());
+        header.extend_from_slice(&16_000u32.to_le_bytes()); header.extend_from_slice(&64_000u32.to_le_bytes());
+        header.extend_from_slice(&4u16.to_le_bytes()); header.extend_from_slice(&16u16.to_le_bytes());
+        header.extend_from_slice(b"data"); header.extend_from_slice(&self.data_bytes.to_le_bytes());
+        self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.write_all(&header)).and_then(|_| self.file.flush())
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -362,6 +475,7 @@ fn read_phone(
                 }
                 let caller_samples = protocol::pcm16_to_f32(&pcm);
                 let caller_level = rms(&caller_samples);
+                let _ = inputs.try_send(Input::Caller(protocol::f32_to_pcm16(&caller_samples)));
                 let _ = inputs.try_send(Input::CallerLevel(caller_level));
                 if current != speaker_rate {
                     speaker_rate = current;

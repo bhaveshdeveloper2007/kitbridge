@@ -426,8 +426,8 @@ class MainActivity : KitActivity() {
             checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val contacts = checkSelfPermission(Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val callLog = checkSelfPermission(Manifest.permission.READ_CALL_LOG) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (listener && sms && dialer && callLog && (contacts || !Link.prefs.getBoolean("contacts_sync", true))) return
-        perms.addView(text("Setup", 22f, Color.WHITE, BOLD), lp(bottom = 8))
+        val needsSetup = !(listener && sms && dialer && callLog && (contacts || !Link.prefs.getBoolean("contacts_sync", true)))
+        if (needsSetup) perms.addView(text("Setup", 22f, Color.WHITE, BOLD), lp(bottom = 8))
         val g = card().apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, 0) }
         val items = listOfNotNull(
             if (!listener) Triple("Notification access", ORANGE, { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) else null,
@@ -436,12 +436,30 @@ class MainActivity : KitActivity() {
             if (!contacts && Link.prefs.getBoolean("contacts_sync", true)) Triple("Contacts for caller names", 0xFF5E5CE6.toInt(), { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 3) }) else null,
             if (!callLog) Triple("Caller names and recent calls", 0xFF5E5CE6.toInt(), { requestPermissions(arrayOf(Manifest.permission.READ_CALL_LOG), 4) }) else null,
         )
-        items.forEachIndexed { i, (label, c, go) ->
-            g.addView(row(label, c, android.R.drawable.ic_dialog_alert, last = i == items.lastIndex) { r ->
-                r.addView(text("Allow  ›", 17f, BLUE))
-            }.apply { setOnClickListener { go() } })
+        if (needsSetup) {
+            items.forEachIndexed { i, (label, c, go) ->
+                g.addView(row(label, c, android.R.drawable.ic_dialog_alert, last = i == items.lastIndex) { r ->
+                    r.addView(text("Allow  ›", 17f, BLUE))
+                }.apply { setOnClickListener { go() } })
+            }
+            perms.addView(g)
         }
-        perms.addView(g)
+        perms.addView(text("Advanced call controls", 22f, Color.WHITE, BOLD), lp(top = 22, bottom = 8))
+        val advanced = card().apply { orientation = LinearLayout.VERTICAL }
+        advanced.addView(text(if (KitbridgeInCallService.roleHeld(this@MainActivity)) "Kitbridge is your phone app" else "Use the Mac for in-call keypad, hold, and conference controls", 16f, Color.WHITE, BOLD))
+        advanced.addView(text("Android requires you to choose Kitbridge as the default phone app. You can switch back to your previous app in Android Settings at any time. Hold and merge appear only when your carrier supports them.", 13f, GREY).apply {
+            setLineSpacing(0f, 1.2f); setPadding(0, dp(6), 0, dp(12))
+        })
+        advanced.addView(Button(this).apply {
+            text = if (KitbridgeInCallService.roleHeld(this@MainActivity)) "Advanced call controls enabled" else "Enable advanced call controls"
+            isEnabled = !KitbridgeInCallService.roleHeld(this@MainActivity)
+            setOnClickListener {
+                if (!KitbridgeInCallService.requestDialerRole(this@MainActivity)) {
+                    Toast.makeText(this@MainActivity, "Android couldn't open the phone-app selection", Toast.LENGTH_LONG).show()
+                }
+            }
+        })
+        perms.addView(advanced)
     }
 
     override fun onRequestPermissionsResult(c: Int, p: Array<String>, r: IntArray) {

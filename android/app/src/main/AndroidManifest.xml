@@ -49,6 +49,25 @@
         <activity android:name=".PhoneCameraActivity" android:exported="false"
             android:theme="@style/KitbridgeTheme" />
 
+        <activity android:name=".PhoneInCallActivity" android:exported="false"
+            android:showWhenLocked="true" android:turnScreenOn="true"
+            android:theme="@style/KitbridgeTheme" />
+        <activity android:name=".PhoneDialerActivity" android:exported="true"
+            android:theme="@style/KitbridgeTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="tel" />
+            </intent-filter>
+        </activity>
+
+        <service android:name=".KitbridgeInCallService" android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <intent-filter><action android:name="android.telecom.InCallService" /></intent-filter>
+            <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
+            <meta-data android:name="android.telecom.IN_CALL_SERVICE_RINGING" android:value="true" />
+        </service>
+
         <service android:name=".CameraStreamService" android:exported="false"
             android:foregroundServiceType="camera|microphone" />
 

@@ -157,6 +157,9 @@ final class CallModel: ObservableObject {
     @Published var state = "ringing"
     @Published var photo: NSImage? = nil
     @Published var can: [String] = []
+    @Published var held = false
+    @Published var advancedControls = false
+    @Published var recording = false
     @Published var since: Date? = nil
     @Published var pending = ""
     @Published var audioStatus = ""
@@ -246,7 +249,7 @@ private struct KitbridgeDashboard: View {
     let onAudio: () -> Void
     let onRoute: (String) -> Void
     let onClipboard: () -> Void
-    let onNumber: (String) -> Void
+    let onNumber: (String, Bool) -> Void
     let onContactCall: (PhoneContactEntry) -> Void
     let onCallAction: (String) -> Void
     let onClearNotifications: () -> Void
@@ -259,6 +262,7 @@ private struct KitbridgeDashboard: View {
     private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     @State private var dialDigits = ""
     @State private var dialPulse = false
+    @State private var addingCall = false
     @State private var expandedRecentGroups: Set<String> = []
 
     private let keypad: [[(String, String)]] = [
@@ -314,6 +318,8 @@ private struct KitbridgeDashboard: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .animation(.easeInOut(duration: 0.22), value: section)
         .background(KeyboardInputHandler(isEnabled: section == .keypad, onKey: handleKeyboard).frame(width: 0, height: 0))
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("KitbridgeShowKeypad"))) { _ in addingCall = false; section = .keypad }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("KitbridgeAddCall"))) { _ in addingCall = true; dialDigits = ""; section = .keypad }
     }
 
     private enum AppSection: String, CaseIterable {
@@ -538,7 +544,7 @@ private struct KitbridgeDashboard: View {
             Text("Keypad").font(.caption.weight(.bold)).tracking(1.7).foregroundStyle(.secondary)
             Text(dialDigits.isEmpty ? "Enter number" : dialDigits).font(.system(size: 32, weight: .medium, design: .rounded))
                 .lineLimit(1).minimumScaleFactor(0.65).frame(height: 48)
-            Text(!call.id.isEmpty ? "Call in progress · keypad tones aren't supported yet" : model.connected ? "Calling from \(model.phone.ifEmpty("your phone"))" : "Phone disconnected")
+            Text(addingCall ? "Enter a second number, then merge the calls" : !call.id.isEmpty ? (call.advancedControls && call.can.contains("dtmf") ? "Call in progress · tones sent to phone" : "Enable advanced call controls on phone for tones") : model.connected ? "Calling from \(model.phone.ifEmpty("your phone"))" : "Phone disconnected")
                 .font(.caption).foregroundStyle(.secondary)
             VStack(spacing: 9) {
                 ForEach(Array(keypad.enumerated()), id: \.offset) { _, row in
@@ -549,7 +555,7 @@ private struct KitbridgeDashboard: View {
                                     Text(digit).font(.system(size: 21, weight: .semibold, design: .rounded))
                                     Text(letters.isEmpty ? " " : letters).font(.system(size: 7, weight: .bold)).tracking(1.3).foregroundStyle(.secondary)
                                 }.frame(width: 62, height: 49).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                            }.buttonStyle(.plain).scaleEffect(dialPulse && digit == dialDigits.last.map(String.init) ? 1.05 : 1)
+                            }.buttonStyle(.plain).disabled(!addingCall && !call.id.isEmpty && !(call.advancedControls && call.can.contains("dtmf"))).scaleEffect(dialPulse && digit == dialDigits.last.map(String.init) ? 1.05 : 1)
                         }
                     }
                 }
@@ -557,9 +563,9 @@ private struct KitbridgeDashboard: View {
             HStack(spacing: 22) {
                 Button { if !dialDigits.isEmpty { dialDigits.removeLast() } } label: { Image(systemName: "delete.left").font(.title3).frame(width: 40, height: 40) }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
-                Button { let n = dialDigits; onNumber(n); dialDigits = "" } label: {
+                Button { let n = dialDigits; onNumber(n, addingCall); dialDigits = ""; addingCall = false } label: {
                     Image(systemName: "phone.fill").font(.title3).foregroundStyle(.black).frame(width: 54, height: 54).background(.mint, in: Circle())
-                }.buttonStyle(.plain).disabled(!model.connected || !call.id.isEmpty || dialDigits.filter(\.isNumber).count < 3).opacity(model.connected && call.id.isEmpty ? 1 : 0.45)
+                }.buttonStyle(.plain).disabled(!model.connected || (!call.id.isEmpty && !addingCall) || dialDigits.filter(\.isNumber).count < 3).opacity(model.connected && (call.id.isEmpty || addingCall) ? 1 : 0.45)
                 Color.clear.frame(width: 40, height: 40)
             }.padding(.top, 4)
             Spacer(minLength: 0)
@@ -632,9 +638,22 @@ private struct KitbridgeDashboard: View {
                     .font(.system(size: 34, weight: .semibold, design: .rounded)).foregroundStyle(.white)
             }.shadow(color: .blue.opacity(0.25), radius: 20)
             Text(call.name.ifEmpty("Unknown caller")).font(.title.weight(.semibold))
-            Text(call.state == "ringing" ? "Incoming call · \(call.callerNumber)" : call.state == "dialing" ? "Calling… · Connected via \(model.phone.ifEmpty("phone"))" : "\(call.audioLive ? call.since.map { callDuration($0, now: timeNow) } ?? "00:00" : "Connecting audio…") · Connected via \(model.phone.ifEmpty("phone"))")
+            Text(call.state == "ringing" ? "Incoming call · \(call.callerNumber)" : call.state == "dialing" ? "Calling… · Connected via \(model.phone.ifEmpty("phone"))" : call.held ? "On hold · Connected via \(model.phone.ifEmpty("phone"))" : "\(call.audioLive ? call.since.map { callDuration($0, now: timeNow) } ?? "00:00" : "Connecting audio…") · Connected via \(model.phone.ifEmpty("phone"))")
                 .font(.subheadline).foregroundStyle(.secondary)
             if call.audioLive { AudioWaveform(level: CGFloat(call.audioLevel)).frame(width: 240, height: 48) }
+            if call.state != "ringing" {
+                HStack(spacing: 16) {
+                    callControl("circle.grid.3x3.fill", title: "Keypad", selected: false) { NotificationCenter.default.post(name: Notification.Name("KitbridgeShowKeypad"), object: nil) }
+                    if call.advancedControls { callControl("phone.badge.plus", title: "Add call", selected: false) { onCallAction("addcall") } }
+                    if call.advancedControls && call.can.contains(call.held ? "unhold" : "hold") {
+                        callControl(call.held ? "play.fill" : "pause.fill", title: call.held ? "Resume" : "Hold", selected: call.held) { onCallAction(call.held ? "unhold" : "hold") }
+                    }
+                    if call.advancedControls && call.can.contains("merge") {
+                        callControl("person.2.fill", title: "Merge", selected: false) { onCallAction("merge") }
+                    }
+                    callControl(call.recording ? "record.circle.fill" : "record.circle", title: call.recording ? "Stop" : "Record", selected: call.recording) { onCallAction("record") }
+                }
+            }
             Menu {
                 routeItem("mac", title: "Kitbridge / Mac", icon: "laptopcomputer.and.iphone")
                 routeItem("earpiece", title: "Phone earpiece", icon: "iphone.gen3")
@@ -687,6 +706,11 @@ private struct KitbridgeDashboard: View {
     }
 
     private func appendDigit(_ digit: String) {
+        if !call.id.isEmpty && !addingCall {
+            guard call.advancedControls, call.can.contains("dtmf") else { return }
+            onCallAction("dtmf:" + digit)
+            return
+        }
         withAnimation(.spring(response: 0.18, dampingFraction: 0.55)) { dialDigits.append(digit); dialPulse.toggle() }
     }
 
@@ -840,8 +864,16 @@ private struct CallView: View {
                 }
             }
             Spacer(minLength: 6)
-            if m.state == "active" {
+            if m.state == "active" || m.state == "holding" {
                 if m.audioLive { AudioWaveform(level: CGFloat(m.audioLevel)).frame(width: 72, height: 34) }
+                if m.advancedControls && m.can.contains(m.held ? "unhold" : "hold") {
+                    round(m.held ? "play.fill" : "pause.fill", m.held ? .orange : .white, m.held ? "Resume call" : "Hold call") { act(m.held ? "unhold" : "hold") }
+                }
+                if m.advancedControls && m.can.contains("merge") {
+                    round("person.2.fill", .white, "Merge calls") { act("merge") }
+                }
+                round("circle.grid.3x3.fill", .white, "Open keypad") { act("keypad") }
+                round(m.recording ? "record.circle.fill" : "record.circle", m.recording ? .red : .white, m.recording ? "Stop recording" : "Record call") { act("record") }
                 Menu {
                     Button("Kitbridge / Mac") { setRoute("mac") }
                     Button("Phone earpiece") { setRoute("earpiece") }
@@ -864,7 +896,7 @@ private struct CallView: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
-        .frame(width: 420)
+        .frame(width: 760)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.black.opacity(0.86)))
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay {
@@ -888,6 +920,8 @@ private struct CallView: View {
         switch m.state {
         case "ringing": return m.app == "Phone" || m.app.isEmpty ? "Incoming call · mobile" : "\(m.app) audio · incoming"
         case "dialing": return "Calling…"
+        case "holding": return "On hold · connected via phone"
+        case "active" where m.held: return "On hold · connected via phone"
         case "active" where !m.audioLive:
             return "Connecting audio…"
         default:
@@ -1134,7 +1168,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             onAudio: { [weak self] in self?.toggleCallAudio() },
             onRoute: { [weak self] route in self?.setCallAudioRoute(route) },
             onClipboard: { [weak self] in self?.toggleClip() },
-            onNumber: { [weak self] number in self?.placeNumberFromPad(number) },
+            onNumber: { [weak self] number, addingCall in self?.placeNumberFromPad(number, addingToCall: addingCall) },
             onContactCall: { [weak self] entry in self?.confirmContactDial(entry.dial, name: entry.name) },
             onCallAction: { [weak self] action in self?.callAct(action) },
             onClearNotifications: { [weak self] in self?.clearNotifications() },
@@ -1501,8 +1535,11 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         else if !inferredNumber.isEmpty { call.name = inferredNumber }
         else if genericName && dialedNumber.isEmpty { call.name = call.app }
         call.can = j["can"] as? [String] ?? []
+        call.advancedControls = j["advanced"] as? Bool ?? false
+        call.held = j["held"] as? Bool ?? (state == "holding")
+        if call.held { call.audioLive = false; call.audioLevel = 0 }
         if let b = j["photo"] as? String, let d = Data(base64Encoded: b) { call.photo = NSImage(data: d) }
-        if call.state == "active" {
+        if call.state == "active" || call.state == "holding" {
             call.pending = ""
             if call.since == nil, let ms = j["since"] as? Double, ms > 0 { call.since = Date(timeIntervalSince1970: ms / 1000) }
             else if call.since == nil { call.since = Date() }
@@ -1521,7 +1558,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         if let old = shownPanel {
             old.alphaValue = 1; old.orderFrontRegardless(); callPanel = old; refresh(); return
         }
-        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 372, height: 80), styleMask: [.borderless, .nonactivatingPanel],
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 620, height: 92), styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
         p.identifier = NSUserInterfaceItemIdentifier("kitbridge-call-panel")
@@ -1546,8 +1583,29 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     }
 
     func callAct(_ a: String) {
+        if a == "addcall" {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first(where: { $0.identifier?.rawValue != "kitbridge-call-panel" })?.makeKeyAndOrderFront(nil)
+            NotificationCenter.default.post(name: Notification.Name("KitbridgeAddCall"), object: nil)
+            return
+        }
+        if a == "keypad" {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first(where: { $0.identifier?.rawValue != "kitbridge-call-panel" })?.makeKeyAndOrderFront(nil)
+            NotificationCenter.default.post(name: Notification.Name("KitbridgeShowKeypad"), object: nil)
+            return
+        }
+        if a == "record" {
+            toggleCallRecording()
+            return
+        }
         stopRing()
-        call.pending = a == "answer" ? "Answering on your phone…" : a == "decline" ? "Declining…" : "Ending…"
+        if a.hasPrefix("dtmf:") {
+            let digit = String(a.dropFirst(5))
+            send(["t": "callact", "id": call.id, "act": "dtmf", "digit": digit])
+            return
+        }
+        call.pending = a == "answer" ? "Answering on your phone…" : a == "decline" ? "Declining…" : a == "hold" ? "Putting call on hold…" : a == "unhold" ? "Resuming call…" : a == "merge" ? "Merging calls…" : "Ending…"
         if call.id == macOutgoingCallID && a == "hangup" {
             endCurrentPhoneCallOverADB { [weak self] ok in
                 guard let self else { return }
@@ -1557,7 +1615,32 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             return
         }
         send(["t": "callact", "id": call.id, "act": a])
-        if a != "answer" { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.closeCall() } }
+        if ["hangup", "decline"].contains(a) { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.closeCall() } }
+    }
+
+    private func toggleCallRecording() {
+        guard let input = audioInput, call.audioLive, callAudioRoute == "mac" else {
+            call.audioStatus = "Recording needs an active call routed to this Mac"
+            return
+        }
+        if call.recording {
+            try? input.fileHandleForWriting.write(contentsOf: Data("record-stop\n".utf8))
+            call.audioStatus = "Finishing recording…"
+            return
+        }
+        let consent = NSAlert()
+        consent.messageText = "Record this call?"
+        consent.informativeText = "Kitbridge will save both sides of the call as a WAV file on this Mac. Tell everyone on the call and get their consent before recording."
+        consent.addButton(withTitle: "Continue")
+        consent.addButton(withTitle: "Cancel")
+        guard consent.runModal() == .alertFirstButtonReturn else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.wav]
+        panel.nameFieldStringValue = "Kitbridge Call \(Date().formatted(date: .numeric, time: .shortened)).wav"
+        panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? input.fileHandleForWriting.write(contentsOf: Data("record-start \(url.path)\n".utf8))
+        call.audioStatus = "Starting call recording…"
     }
 
     /// End a Mac-initiated call without requiring a new phone app build. ADB's end-call key
@@ -1605,7 +1688,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         stopRing()
         stopCallAudio()
         guard let p = callPanel else { return }
-        callPanel = nil; call.id = ""; call.dialedNumber = ""; call.callerNumber = ""; call.since = nil; call.audioLive = false; call.audioLevel = 0
+        callPanel = nil; call.id = ""; call.dialedNumber = ""; call.callerNumber = ""; call.since = nil; call.audioLive = false; call.audioLevel = 0; call.recording = false; call.held = false; call.advancedControls = false
         // A finished call must not leave its name on the panel: the next caller may be unknown.
         call.name = ""; call.app = ""; call.photo = nil; call.can = []; call.state = "ringing"; refresh()
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; p.animator().alphaValue = 0 },
@@ -1683,6 +1766,9 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                             self?.call.audioLevel = 0
                         }
                     }
+                    else if line == "RECORDING STARTED" { self?.call.recording = true; self?.call.audioStatus = "Recording call locally" }
+                    else if line == "RECORDING STOPPED" { self?.call.recording = false; self?.call.audioStatus = "Call recording saved on this Mac" }
+                    else if line.hasPrefix("RECORDING ERROR ") { self?.call.recording = false; self?.call.audioStatus = String(line.dropFirst(16)) }
                     else if line.hasPrefix("WARNING ") { self?.call.audioStatus = String(line.dropFirst(8)) }
                     else if line.hasPrefix("ERROR ") {
                         let reason = String(line.dropFirst(6))
@@ -1701,6 +1787,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             DispatchQueue.main.async {
                 guard let self, let process, self.audioProcess === process else { return }
                 self.audioProcess = nil; self.audioInput = nil
+                self.call.recording = false
                 if ended.terminationStatus != 0 {
                     self.call.audioStatus = self.audioFailureReason ?? "Mac call audio stopped; check Wi-Fi debugging and the phone connection"
                 }
@@ -1794,14 +1881,18 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         showMainWindow()
     }
 
-    func placeNumberFromPad(_ raw: String) {
+    func placeNumberFromPad(_ raw: String, addingToCall: Bool = false) {
         let number = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard conn != nil else { return notice("Your phone isn't connected", "Reconnect Kitbridge to place a call.") }
         guard number.range(of: #"^\+?[0-9*# ().\-]{3,32}$"#, options: .regularExpression) != nil,
               number.filter(\.isNumber).count >= 3 else {
             return notice("Enter a valid phone number", "Use the keypad to enter the number, then tap Call.")
         }
-        placeCall(number)
+        if addingToCall, call.advancedControls {
+            call.pending = "Calling a second number…"
+            recordRecentCall(number: number, direction: "outgoing")
+            send(["t": "dial", "number": number])
+        } else { placeCall(number) }
     }
 
     /// Makes Kitbridge open tel: links (macOS asks you to confirm).
@@ -1930,6 +2021,12 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             dashboard.phoneCameraActive = false
         case "call":
             showCall(j)
+        case "call.removed":
+            if (j["id"] as? String) == call.id {
+                if j["remaining"] as? Bool == true {
+                    call.pending = "Updating call…"
+                } else { closeCall() }
+            }
         case "contacts":
             receivePhoneContacts(j)
         case "history":

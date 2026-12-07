@@ -7,7 +7,7 @@ The selected global developer directory is Command Line Tools; use
 
 | Feature | Feasibility | Chosen approach | Evidence and risks |
 |---|---|---|---|
-| Cellular call control | Partial; current app already implements it | Keep the current Bluetooth hands-free call-control path and Android call-state bridge | Existing app code includes call state and controls. A real answer/dial/end acceptance run still needs a human test with a second phone. |
+| Cellular call control | Partial; expanded in 1.5.19 | Keep the standard phone controls, with an optional Android dialer-role InCallService for DTMF, hold/resume, add-call and merge | Advanced controls require explicitly selecting Kitbridge as the Android default phone app. Android and the carrier expose capabilities per call; merge/hold may be unavailable. Phone-side incoming/active UI and ringtone are included. A live test with a second phone is still needed. |
 | Call audio on Mac | Partial and device-dependent | Keep the existing wireless ADB audio bridge as an explicitly experimental option; keep normal phone routing available | The V2437 is connected at `192.168.1.15:5555`; the app contains the audio helper and wireless transport. The bridge uses Android call-redirection audio and is not available to every device or app. A live two-way call test is still needed; do not claim it passed from connectivity alone. |
 | Lock the Mac from Android | Implemented, not yet verified live | Phone sends an encrypted request; Mac checks that screen locking is enabled and invokes the login framework's `SACLockScreenImmediate` entry point | The login framework is private and can change without notice. No sleep fallback is used because sleeping does not prove a secure lock. First-run immediate-password check and live request still need verification. |
 | Detect Mac unlock | Implemented, not yet verified live | Mac observes `com.apple.screenIsLocked` / `com.apple.screenIsUnlocked`, sends events to the paired phone; phone offers “It was me” and “Wasn't me, lock” actions | Notification names are undocumented. Events are not queued while the phone is offline; app reconnect alone does not replay old events. Verify current macOS delivery and notification action behavior before relying on it. |
@@ -33,8 +33,7 @@ The selected global developer directory is Command Line Tools; use
   The phone-to-Kitbridge preview and mic meter are implemented, while the
   supplied system-camera and system-microphone behavior is not. The Mac lock and phone unlock-alert flows are coded but need live
   end-to-end tests; they rely on undocumented macOS notification/API behavior.
-- No call recording or cloud relay is enabled. No recording or alert data is
-  sent to a server.
+- No cloud relay is enabled. Recordings remain in the chosen local file and are not sent to a server.
 
 ## Platform references
 
@@ -43,3 +42,15 @@ The selected global developer directory is Command Line Tools; use
 - [Apple: installing system extensions and drivers](https://developer.apple.com/documentation/systemextensions/installing-system-extensions-and-drivers)
 - [Android: BluetoothHidDevice](https://developer.android.com/reference/android/bluetooth/BluetoothHidDevice)
 
+
+## Advanced call controls (1.5.19)
+
+- DTMF, hold/resume, add-call, and conference merge use Android Telecom `InCallService`. They appear only when Kitbridge is selected as the default phone app and the active call reports the relevant capability. The setting is optional and Android Settings can restore the previous phone app.
+- Phone-side incoming-call screen and ringtone are supplied when Kitbridge is the selected dialer. Test this before relying on the new role with emergency or time-critical calls.
+- Mac call recording is opt-in per recording, prompts the user to tell participants and obtain consent, and writes caller audio plus the Mac microphone to a local stereo WAV file. It requires a live call routed through Kitbridge / Mac; route changes and call end stop recording.
+- Build success does not verify carrier support, call continuity, synchronization quality, or real hardware interaction. These require a live test.
+
+## Platform references
+
+- [Android Telecom Call API](https://developer.android.com/reference/android/telecom/Call)
+- [Android default phone app requirements](https://developer.android.com/develop/connectivity/telecom/dialer-app?hl=en)

@@ -472,7 +472,9 @@ object Link {
             }
             "callact" -> {
                 val id = j.optString("id"); val what = j.optString("act")
-                val ok = id.isNotEmpty() && what in setOf("answer", "decline", "hangup") && Calls.act(ctx, id, what)
+                val advanced = what in setOf("hold", "unhold", "merge", "dtmf", "mute", "speaker")
+                val ok = id.isNotEmpty() && if (advanced) KitbridgeInCallService.act(id, what, j.optString("digit"))
+                    else what in setOf("answer", "decline", "hangup") && KitbridgeInCallService.act(id, what).let { it || Calls.act(ctx, id, what) }
                 send(JSONObject().put("t", "callacted").put("id", id).put("act", what).put("ok", ok))
                 return
             }
@@ -610,14 +612,16 @@ class BridgeService : NotificationListenerService() {
                     }
                     val contactName = PhoneContacts.nameForNumber(combinedNumber)
                     android.util.Log.i("Kitbridge", "Phone call state: $callState; caller number ${if (combinedNumber.isEmpty()) "unavailable" else "available"}; contact ${if (contactName == null) "unmatched" else "matched"}")
-                    Link.send(JSONObject().put("t", "call").put("id", PHONE_CALL_ID).put("state", callState)
-                        .put("app", "Phone")
-                        .put("name", contactName ?: combinedNumber.ifEmpty { "Unknown caller" })
-                        .put("number", combinedNumber)
-                        .put("can", org.json.JSONArray().apply {
-                            if (callState == "ringing") { put("answer"); put("decline") }
-                            else if (callState == "active") put("hangup")
-                        }))
+                    if (!KitbridgeInCallService.roleHeld(this@BridgeService)) {
+                        Link.send(JSONObject().put("t", "call").put("id", PHONE_CALL_ID).put("state", callState)
+                            .put("app", "Phone")
+                            .put("name", contactName ?: combinedNumber.ifEmpty { "Unknown caller" })
+                            .put("number", combinedNumber)
+                            .put("can", org.json.JSONArray().apply {
+                                if (callState == "ringing") { put("answer"); put("decline") }
+                                else if (callState == "active") put("hangup")
+                            }))
+                    }
                     if (callState == "active") PhoneCallAudio.show(this@BridgeService)
                     else PhoneCallAudio.dismiss(this@BridgeService)
                 }
