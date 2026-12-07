@@ -52,3 +52,9 @@ reverse-tcp tunnel to the same Mac listener, and try it after the normal Wi-Fi
 address. Expire queued Mac security actions after 60 seconds so a delayed
 reconnect cannot unexpectedly lock the Mac in response to an old tap.
 
+## 2026-12-07: add an encrypted in-app phone camera and microphone preview
+
+- Use CameraX and AudioRecord in a user-started Android foreground service; send JPEG frames and PCM chunks through the existing encrypted pairing session.
+- Display the latest decoded frame and microphone level in Kitbridge on the Mac. Do not claim Zoom/FaceTime camera or system-microphone support until the separate Apple system extensions are implemented, signed, approved, and tested.
+- Use CameraX 1.5.2 to keep the build compatible with the repo's Android API 35 compile SDK without adding a new SDK platform/license requirement.
+

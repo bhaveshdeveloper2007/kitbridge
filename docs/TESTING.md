@@ -14,6 +14,10 @@
 - [x] Current Mac app build: `SKIP_INSTALL=1 SKIP_TESTS=1 ./build.sh` → signed app bundle built without restarting the installed app.
 - [x] Current Mac logic check: bundled executable `--test` → `ok`.
 - [x] Current Android debug build after security UI/notification changes: `./gradlew assembleDebug` → `BUILD SUCCESSFUL`.
+- [x] Android camera/mic debug build: `./gradlew assembleDebug` with JDK 17 and CameraX 1.5.2 → `BUILD SUCCESSFUL`.
+- [x] Android update installed over Wi-Fi ADB on the paired V2437: installed version reports `1.5.16` / versionCode `23`; call state was idle before update.
+- [ ] **Needs physical interaction test:** unlock the V2437, open **Camera & Mic**, grant camera/microphone permissions, start streaming and confirm live preview and mic meter on the Mac. Confirm front/rear, quality, mute, stop, and recovery after disconnect. Device screen was locked during the post-install launch attempt, so capture behavior is not verified yet.
+- [ ] **Not implemented / needs Apple developer signing:** select the phone as a system camera in FaceTime/Zoom and as a system microphone. The current UI stream is visible only inside Kitbridge; the required Core Media I/O and AudioDriverKit extensions are not included.
 - [x] Physical Wi-Fi reconnect on V2437: re-paired over USB with the Mac's current Keychain key; Mac log recorded an authenticated phone hello (`V2437`, Kitbridge 1.5.10) from `192.168.1.15`, and the phone received 676 contacts. The connection failure was resolved by re-pairing.
 - [x] USB fallback on V2437: `setup.sh` reported `ADB reverse tcp:47812 → Mac tcp:47811`; after disabling phone Wi-Fi with USB attached, Mac log recorded an authenticated `V2437`, Kitbridge 1.5.11 hello from `127.0.0.1`. Wi-Fi was restored afterward.
 - [ ] **Needs human test:** upgrade the already paired phone, confirm its key is migrated into Android Keystore, then reconnect without re-pairing.

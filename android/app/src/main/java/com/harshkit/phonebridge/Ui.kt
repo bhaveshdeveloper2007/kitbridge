@@ -263,6 +263,19 @@ class MainActivity : KitActivity() {
         }
         col.addView(tiles, lp(bottom = 26))
 
+        col.addView(text("Camera & Mic", 22f, Color.WHITE, BOLD), lp(bottom = 8))
+        val media = card().apply { orientation = LinearLayout.VERTICAL }
+        media.addView(text("Use this phone as a camera and microphone for your Mac", 17f, Color.WHITE, BOLD))
+        media.addView(text("Start streaming from this phone. Keep Kitbridge connected to your Mac.", 14f, GREY).apply {
+            setLineSpacing(0f, 1.2f); setPadding(0, dp(7), 0, dp(12))
+        })
+        media.addView(Button(this).apply {
+            text = "Open Camera & Mic"
+            minHeight = dp(48)
+            setOnClickListener { startActivity(Intent(this@MainActivity, PhoneCameraActivity::class.java)) }
+        })
+        col.addView(media, lp(bottom = 26))
+
         // Security actions for the paired Mac. No Mac password is stored on or sent by the phone.
         col.addView(text("Security", 22f, Color.WHITE, BOLD), lp(bottom = 8))
         val security = card().apply { orientation = LinearLayout.VERTICAL }

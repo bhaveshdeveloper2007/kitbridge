@@ -300,6 +300,7 @@ private struct KitbridgeDashboard: View {
                     case .keypad: keypadScreen
                     case .contacts: contactsScreen
                     case .notifications: notificationsScreen
+                    case .camera: cameraScreen
                     case .settings: settingsScreen
                     }
                 }
@@ -316,9 +317,9 @@ private struct KitbridgeDashboard: View {
     }
 
     private enum AppSection: String, CaseIterable {
-        case calls = "Calls", keypad = "Keypad", contacts = "Contacts", notifications = "Notifications", settings = "Settings"
+        case calls = "Calls", keypad = "Keypad", contacts = "Contacts", notifications = "Notifications", camera = "Camera & Mic", settings = "Settings"
         var icon: String {
-            switch self { case .calls: "phone"; case .keypad: "circle.grid.3x3"; case .contacts: "person"; case .notifications: "bell"; case .settings: "gearshape" }
+            switch self { case .calls: "phone"; case .keypad: "circle.grid.3x3"; case .contacts: "person"; case .notifications: "bell"; case .camera: "video"; case .settings: "gearshape" }
         }
     }
 
@@ -488,6 +489,47 @@ private struct KitbridgeDashboard: View {
                     }
                 }
             }
+        }.padding(26)
+    }
+
+    private var cameraScreen: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Camera & Mic").font(.largeTitle.bold())
+                    Text(model.phoneCameraActive ? "Streaming from \(model.phone.ifEmpty("your phone"))" : "Phone camera and microphone")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if model.phoneCameraActive {
+                    Label("Live · \(model.phoneCameraQuality)", systemImage: "dot.radiowaves.left.and.right")
+                        .foregroundStyle(.mint).padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(.mint.opacity(0.10), in: Capsule())
+                }
+            }
+            ZStack {
+                RoundedRectangle(cornerRadius: 16).fill(Color.black.opacity(0.35))
+                if let frame = model.phoneCameraFrame {
+                    Image(nsImage: frame).resizable().scaledToFit()
+                        .rotationEffect(.degrees(Double(model.phoneCameraRotation)))
+                        .scaleEffect(x: model.phoneCameraFacing == "front" ? -1 : 1, y: 1)
+                        .clipShape(RoundedRectangle(cornerRadius: 14)).padding(2)
+                } else {
+                    ContentUnavailableView(model.phoneCameraActive ? "Waiting for camera frames" : "Start on your phone",
+                        systemImage: "video",
+                        description: Text(model.connected ? "Open Camera & Mic in Kitbridge on Android and tap Start streaming." : "Connect your phone to Kitbridge first."))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minHeight: 250)
+            HStack(spacing: 12) {
+                Label(model.phoneCameraFacing == "front" ? "Front camera" : "Rear camera", systemImage: "camera")
+                Spacer()
+                Label(model.phoneMicLevel > 0.012 ? "Microphone receiving" : "Microphone ready", systemImage: "mic.fill")
+                AudioWaveform(level: CGFloat(model.phoneMicLevel)).frame(width: 120, height: 30)
+            }.font(.subheadline).foregroundStyle(.secondary)
+            Text("This live preview and mic meter are inside Kitbridge. Selecting the phone in FaceTime or Zoom as a camera or Mac system microphone requires Kitbridge's system camera and audio extensions to be installed and approved.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(26)
     }
 
@@ -749,6 +791,12 @@ private final class DashboardModel: ObservableObject {
     @Published var mutePhoneMicForMacAudio = true
     @Published var notifications: [KitbridgeNotification] = []
     @Published var recentCalls: [RecentCallEntry] = []
+    @Published var phoneCameraActive = false
+    @Published var phoneCameraFrame: NSImage?
+    @Published var phoneCameraQuality = "720p"
+    @Published var phoneCameraFacing = "rear"
+    @Published var phoneCameraRotation = 0
+    @Published var phoneMicLevel = 0.0
 }
 
 private let macOutgoingCallID = "kitbridge-mac-outgoing-call"
@@ -917,6 +965,10 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     var audioProcess: Process?
     private var audioFailureReason: String?
     private var phoneADBAddress: String?
+    private let cameraDecodeLock = NSLock()
+    private var cameraDecodeInFlight = false
+    private let cameraDecodeQueue = DispatchQueue(label: "kitbridge.phone-camera.decode", qos: .userInteractive)
+    private var lastPhoneMicLevelAt = Date.distantPast
     private var macContactsByDigits: [String: String] = [:]
     var audioInput: Pipe?
     var alertsOff = false // macOS notifications for Kitbridge are turned off
@@ -1145,6 +1197,46 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         dashboard.macMicMuted = macMicMuted
         dashboard.clipboardEnabled = syncClipboard
         dashboard.mutePhoneMicForMacAudio = UserDefaults.standard.object(forKey: "mutePhoneMicForMacAudio") as? Bool ?? true
+    }
+
+    private func receivePhoneCameraFrame(_ message: [String: Any]) {
+        guard let encoded = message["jpg"] as? String else { return }
+        cameraDecodeLock.lock()
+        guard !cameraDecodeInFlight else { cameraDecodeLock.unlock(); return }
+        cameraDecodeInFlight = true
+        cameraDecodeLock.unlock()
+        let rotation = (message["rotation"] as? Int ?? 0) % 360
+        let facing = message["facing"] as? String ?? "rear"
+        let quality = message["quality"] as? String ?? "720p"
+        cameraDecodeQueue.async { [weak self] in
+            let image = Data(base64Encoded: encoded).flatMap(NSImage.init(data:))
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.cameraDecodeLock.lock(); self.cameraDecodeInFlight = false; self.cameraDecodeLock.unlock()
+                guard let image else { return }
+                self.dashboard.phoneCameraFrame = image
+                self.dashboard.phoneCameraRotation = rotation
+                self.dashboard.phoneCameraFacing = facing
+                self.dashboard.phoneCameraQuality = quality
+                self.dashboard.phoneCameraActive = true
+            }
+        }
+    }
+
+    private func receivePhoneMicrophone(_ message: [String: Any]) {
+        guard let encoded = message["pcm"] as? String,
+              let pcm = Data(base64Encoded: encoded), pcm.count >= 2 else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastPhoneMicLevelAt) >= 0.04 else { return }
+        lastPhoneMicLevelAt = now
+        let bytes = [UInt8](pcm)
+        var sum = 0.0, count = 0
+        for i in stride(from: 0, to: bytes.count - 1, by: 2) {
+            let raw = UInt16(bytes[i]) | (UInt16(bytes[i + 1]) << 8)
+            let sample = Double(Int16(bitPattern: raw)) / 32768.0
+            sum += sample * sample; count += 1
+        }
+        dashboard.phoneMicLevel = count > 0 ? min(1, (sum / Double(count)).squareRoot()) : 0
     }
 
     private func loadDashboardHistory() {
@@ -1786,6 +1878,9 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         if conn === s {
             conn = nil
             phone = ""
+            dashboard.phoneCameraActive = false
+            dashboard.phoneCameraFrame = nil
+            dashboard.phoneMicLevel = 0
             battery = nil; charging = false
             if call.id == macOutgoingCallID { closeCall() }
             refresh()
@@ -1820,6 +1915,19 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             send(["t": "pong", "ts": j["ts"] ?? 0])
         case "battery":
             battery = j["level"] as? Int; charging = j["charging"] as? Bool ?? false; refresh()
+        case "phonecam.status":
+            dashboard.phoneCameraActive = j["active"] as? Bool ?? false
+            dashboard.phoneCameraFacing = j["front"] as? Bool == true ? "front" : "rear"
+            dashboard.phoneCameraQuality = j["quality"] as? String ?? dashboard.phoneCameraQuality
+            if j["mic"] as? Bool != true { dashboard.phoneMicLevel = 0 }
+            if !dashboard.phoneCameraActive { dashboard.phoneCameraFrame = nil; dashboard.phoneMicLevel = 0 }
+        case "phonecam.video":
+            receivePhoneCameraFrame(j)
+        case "phonecam.audio":
+            receivePhoneMicrophone(j)
+        case "phonecam.error":
+            log("phone camera/microphone stream reported an error")
+            dashboard.phoneCameraActive = false
         case "call":
             showCall(j)
         case "contacts":
