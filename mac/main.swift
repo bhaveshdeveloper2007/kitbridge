@@ -954,7 +954,11 @@ private struct CallView: View {
         case "holding": return "On hold · connected via phone"
         case "active" where m.held: return "On hold · connected via phone"
         case "active" where !m.audioLive:
-            return "Connecting audio…"
+            let status = m.audioStatus.trimmingCharacters(in: .whitespacesAndNewlines)
+            if status.isEmpty || status == "Connecting Mac audio…" || status == "Finding the phone…" || status.hasPrefix("Connecting over ") {
+                return "Connecting audio…"
+            }
+            return status
         default:
             guard let s = m.since else { return m.app == "Phone" ? "On call" : "On \(m.app) call" }
             let t = max(0, Int(now.timeIntervalSince(s)))
@@ -1029,6 +1033,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     var ring: NSSound?
     var audioProcess: Process?
     private var audioFailureReason: String?
+    private var audioRetryCount = 0
+    private var audioRetryWorkItem: DispatchWorkItem?
     private var phoneADBAddress: String?
     private let cameraDecodeLock = NSLock()
     private var cameraDecodeInFlight = false
@@ -1600,6 +1606,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         log("call \(state) from \(call.app); shape \((j["shape"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? "-")")
         if call.state == "ringing" { startRing() } else { stopRing() }
         if call.state == "active" && audioProcess == nil {
+            audioRetryCount = 0
+            audioRetryWorkItem?.cancel()
             send(["t": "call_audio_route", "route": callAudioRoute])
             startCallAudio()
         }
@@ -1774,6 +1782,9 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
 
     func closeCall() {
         stopRing()
+        audioRetryWorkItem?.cancel()
+        audioRetryWorkItem = nil
+        audioRetryCount = 0
         stopCallAudio()
         guard let p = callPanel else { return }
         callPanel = nil; call.id = ""; call.dialedNumber = ""; call.callerNumber = ""; call.since = nil; call.audioLive = false; call.audioLevel = 0; call.recording = false; call.held = false; call.advancedControls = false
@@ -1800,6 +1811,12 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         UserDefaults.standard.set(route == "mac", forKey: "macCallAudio")
         dashboard.audioRoute = route
         dashboard.audioEnabled = route == "mac"
+        if route == "mac" {
+            audioRetryCount = 0
+            audioRetryWorkItem?.cancel()
+        } else {
+            audioRetryWorkItem?.cancel()
+        }
         if call.state == "active" {
             if audioProcess == nil { startCallAudio() }
             if let input = audioInput {
@@ -1849,6 +1866,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                         self?.call.audioStatus = String(line.dropFirst(7))
                         if line.hasPrefix("STATUS Talking through this Mac") {
                             self?.call.audioLive = true
+                            self?.audioRetryCount = 0
                         } else if line.hasPrefix("STATUS Mac audio ready") {
                             self?.call.audioLive = false
                             self?.call.audioLevel = 0
@@ -1857,7 +1875,11 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                     else if line == "RECORDING STARTED" { self?.call.recording = true; self?.call.audioStatus = "Recording call locally" }
                     else if line == "RECORDING STOPPED" { self?.call.recording = false; self?.call.audioStatus = "Call recording saved on this Mac" }
                     else if line.hasPrefix("RECORDING ERROR ") { self?.call.recording = false; self?.call.audioStatus = String(line.dropFirst(16)) }
-                    else if line.hasPrefix("WARNING ") { self?.call.audioStatus = String(line.dropFirst(8)) }
+                    else if line.hasPrefix("WARNING ") {
+                        self?.call.audioStatus = String(line.dropFirst(8))
+                        self?.call.audioLive = false
+                        self?.call.audioLevel = 0
+                    }
                     else if line.hasPrefix("ERROR ") {
                         let reason = String(line.dropFirst(6))
                         self?.audioFailureReason = reason
@@ -1878,7 +1900,13 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                 self.call.recording = false
                 if ended.terminationStatus != 0 {
                     self.call.audioStatus = self.audioFailureReason ?? "Mac call audio stopped; check Wi-Fi debugging and the phone connection"
+                    log("call audio helper exited with status \(ended.terminationStatus): \(self.call.audioStatus)")
+                    self.retryCallAudioIfNeeded()
+                } else if self.call.state == "active" && self.callAudioRoute == "mac" {
+                    self.call.audioStatus = "Call audio ended; reconnecting…"
+                    self.retryCallAudioIfNeeded()
                 }
+                self.refresh()
             }
         }
         do {
@@ -1889,6 +1917,18 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             call.audioStatus = "Couldn't start Mac call audio"
             log("call audio launch failed: \(error.localizedDescription)")
         }
+    }
+
+    private func retryCallAudioIfNeeded() {
+        guard call.state == "active", callAudioRoute == "mac", audioProcess == nil, audioRetryCount < 2 else { return }
+        audioRetryCount += 1
+        call.audioStatus = "Audio link lost · retrying (\(audioRetryCount)/2)…"
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.call.state == "active", self.callAudioRoute == "mac", self.audioProcess == nil else { return }
+            self.startCallAudio()
+        }
+        audioRetryWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
     }
 
     func toggleMutePhoneMic() {
