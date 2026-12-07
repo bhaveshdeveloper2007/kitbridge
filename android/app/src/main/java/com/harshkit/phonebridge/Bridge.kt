@@ -13,6 +13,8 @@ import android.content.Context
 import android.database.ContentObserver
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.net.Uri
 import android.net.nsd.NsdManager
@@ -40,6 +42,7 @@ import android.widget.Toast
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -1117,9 +1120,11 @@ class ImageProvider : ContentProvider() {
  */
 /** Reads Google/device contacts locally and syncs a private name-number index to the paired Mac. */
 object PhoneContacts {
+    private data class SyncedContact(val name: String, val dial: String, val photo: String?)
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var index: Map<String, String> = emptyMap()
+    @Volatile private var photos: Map<String, String> = emptyMap()
     @Volatile private var observer: ContentObserver? = null
     private val lock = Any()
 
@@ -1153,28 +1158,31 @@ object PhoneContacts {
         val context = Link.ctx
         if (!enabled() || context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return
         worker.execute {
-            val rows = LinkedHashMap<String, String>()
-            val dialNumbers = HashMap<String, String>()
+            val rows = LinkedHashMap<String, SyncedContact>()
             val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-            val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER)
+            val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER, ContactsContract.CommonDataKinds.Phone.PHOTO_URI)
             runCatching {
                 context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
                     val nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                     val numberCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    val photoCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_URI)
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(nameCol)?.trim().orEmpty()
                         val dial = cursor.getString(numberCol)?.trim().orEmpty()
                         val digits = dial.filter(Char::isDigit)
                         if (name.isNotEmpty() && digits.length in 7..15) {
-                            rows[digits] = name
-                            dialNumbers[digits] = dial
+                            val photoUri = cursor.getString(photoCol)
+                            rows[digits] = SyncedContact(name, dial, photoUri?.let { contactThumbnail(context, it) })
                         }
                     }
                 }
             }.onFailure { android.util.Log.w("Kitbridge", "Contact sync failed: ${it.javaClass.simpleName}") }
-            index = rows
+            index = rows.mapValues { it.value.name }
+            photos = rows.mapNotNull { (number, contact) -> contact.photo?.let { number to it } }.toMap()
             if (!Link.connected) return@execute
-            val entries = rows.map { (number, name) -> JSONObject().put("number", number).put("name", name).put("dial", dialNumbers[number] ?: number) }
+            val entries = rows.map { (number, contact) -> JSONObject().put("number", number).put("name", contact.name)
+                .put("dial", contact.dial.ifBlank { number }).apply { contact.photo?.let { put("photo", it) } } }
             if (entries.isEmpty()) {
                 Link.send(JSONObject().put("t", "contacts").put("reset", true).put("done", true).put("items", org.json.JSONArray()))
             } else {
@@ -1187,10 +1195,36 @@ object PhoneContacts {
         }
     }
 
+    private fun contactThumbnail(context: Context, uriString: String): String? = runCatching {
+        val uri = Uri.parse(uriString)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        val sample = Integer.highestOneBit(maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 144)).coerceAtLeast(1)
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val source = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) } ?: return@runCatching null
+        val side = minOf(source.width, source.height)
+        val square = Bitmap.createBitmap(source, (source.width - side) / 2, (source.height - side) / 2, side, side)
+        val thumb = Bitmap.createScaledBitmap(square, 112, 112, true)
+        val bytes = ByteArrayOutputStream().use { out -> thumb.compress(Bitmap.CompressFormat.JPEG, 68, out); out.toByteArray() }
+        if (square !== source) square.recycle()
+        if (thumb !== square) thumb.recycle()
+        source.recycle()
+        android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+    }.getOrNull()
+
     fun nameForNumber(number: String): String? {
         val digits = number.filter(Char::isDigit)
         if (digits.isEmpty()) return null
         return index[digits] ?: index.entries.firstOrNull { (candidate, _) ->
+            minOf(candidate.length, digits.length) >= 7 && (candidate.endsWith(digits) || digits.endsWith(candidate))
+        }?.value
+    }
+
+    fun photoForNumber(number: String): String? {
+        val digits = number.filter(Char::isDigit)
+        if (digits.isEmpty()) return null
+        return photos[digits] ?: photos.entries.firstOrNull { (candidate, _) ->
             minOf(candidate.length, digits.length) >= 7 && (candidate.endsWith(digits) || digits.endsWith(candidate))
         }?.value
     }

@@ -5,9 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.animation.ValueAnimator
 import android.graphics.Canvas
+import android.graphics.BitmapFactory
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.util.Base64
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,7 +22,9 @@ import android.media.RingtoneManager
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -198,21 +202,32 @@ private class LiveCallWaveView(context: Context) : View(context) {
 class PhoneInCallActivity : KitActivity() {
     private lateinit var title: TextView
     private lateinit var subtitle: TextView
-    private lateinit var avatar: TextView
+    private lateinit var avatar: FrameLayout
+    private lateinit var avatarInitials: TextView
+    private lateinit var avatarPhoto: ImageView
     private lateinit var wave: LiveCallWaveView
     private lateinit var controls: LinearLayout
     private val main = Handler(Looper.getMainLooper())
     private var ringtone: Ringtone? = null
     private var renderedSignature = ""
+    private var avatarPhotoNumber: String? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         title = text("Phone call", 27f, android.graphics.Color.WHITE, android.graphics.Typeface.DEFAULT_BOLD).apply { gravity = Gravity.CENTER; maxLines = 1 }
         subtitle = text("", 15f, 0xFF9BA3B8.toInt()).apply { gravity = Gravity.CENTER }
-        avatar = text("•", 42f, android.graphics.Color.WHITE, android.graphics.Typeface.DEFAULT_BOLD).apply {
-            gravity = Gravity.CENTER
+        avatarInitials = text("•", 42f, android.graphics.Color.WHITE, android.graphics.Typeface.DEFAULT_BOLD).apply { gravity = Gravity.CENTER }
+        avatarPhoto = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+        }
+        avatar = FrameLayout(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF6175F5.toInt(), 0xFF8A5BE6.toInt())).apply { shape = GradientDrawable.OVAL }
+            clipToOutline = true
             elevation = dp(12).toFloat()
+            addView(avatarInitials, FrameLayout.LayoutParams(-1, -1))
+            addView(avatarPhoto, FrameLayout.LayoutParams(-1, -1))
         }
         wave = LiveCallWaveView(this)
         controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
@@ -242,7 +257,15 @@ class PhoneInCallActivity : KitActivity() {
         if (call == null) { finish(); return }
         val number = call.details.handle?.schemeSpecificPart.orEmpty()
         title.text = PhoneContacts.nameForNumber(number) ?: number.ifBlank { "Phone call" }
-        avatar.text = title.text.toString().split(" ").filter { it.isNotBlank() }.take(2).mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString("").ifBlank { "•" }
+        avatarInitials.text = title.text.toString().split(" ").filter { it.isNotBlank() }.take(2).mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString("").ifBlank { "•" }
+        if (avatarPhotoNumber != number) {
+            avatarPhotoNumber = number
+            val encoded = PhoneContacts.photoForNumber(number)
+            val image = encoded?.let { runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull() }
+                ?.let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+            avatarPhoto.setImageBitmap(image)
+            avatarPhoto.visibility = if (image == null) View.GONE else View.VISIBLE
+        }
         subtitle.text = when (call.state) {
             Call.STATE_RINGING -> "Incoming call"
             Call.STATE_HOLDING -> "On hold"

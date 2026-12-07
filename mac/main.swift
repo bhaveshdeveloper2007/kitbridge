@@ -171,13 +171,40 @@ final class CallModel: ObservableObject {
 private struct PhoneContactRecord: Codable {
     var name: String
     var dial: String
+    var photo: String? = nil
 }
 
 struct PhoneContactEntry: Identifiable {
     var key: String
     var name: String
     var dial: String
+    var photo: NSImage?
     var id: String { key }
+}
+
+private struct ContactAvatar: View {
+    let name: String
+    let photo: NSImage?
+    var size: CGFloat = 42
+
+    private var initials: String {
+        name.split(whereSeparator: \.isWhitespace).prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
+    }
+
+    var body: some View {
+        ZStack {
+            Circle().fill(LinearGradient(colors: [.mint.opacity(0.84), .blue.opacity(0.72), .purple.opacity(0.75)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            if let photo {
+                Image(nsImage: photo).resizable().scaledToFill().frame(width: size, height: size).clipShape(Circle())
+            } else {
+                Text(initials.isEmpty ? "?" : initials).font(.system(size: size * 0.34, weight: .bold, design: .rounded)).foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1))
+        .shadow(color: .mint.opacity(0.14), radius: 7, y: 3)
+        .accessibilityLabel(name)
+    }
 }
 
 private struct KitbridgeNotification: Identifiable, Codable {
@@ -225,7 +252,7 @@ private struct PhoneContactPicker: View {
                 List(filtered) { entry in
                     Button { onCall(entry) } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "person.crop.circle.fill").font(.title2).foregroundStyle(.secondary)
+                            ContactAvatar(name: entry.name, photo: entry.photo, size: 42)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(entry.name).font(.body.weight(.medium)).foregroundStyle(.primary)
                                 Text(entry.dial).font(.subheadline).foregroundStyle(.secondary)
@@ -607,8 +634,7 @@ private struct KitbridgeDashboard: View {
                 LazyVStack(spacing: 7) {
                     ForEach(filteredContacts) { entry in
                         HStack(spacing: 12) {
-                            Text(String(entry.name.prefix(1)).uppercased()).font(.headline).foregroundStyle(.white)
-                                .frame(width: 38, height: 38).background(.blue.opacity(0.48), in: Circle())
+                            ContactAvatar(name: entry.name, photo: entry.photo, size: 44)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(entry.name).fontWeight(.semibold)
                                 Text(entry.dial).font(.caption).foregroundStyle(.secondary)
@@ -1024,7 +1050,10 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     var syncClipboard = UserDefaults.standard.object(forKey: "clip") as? Bool ?? true
 
     func dashboardEntries() -> [PhoneContactEntry] {
-        phoneContactsByDigits.map { PhoneContactEntry(key: $0.key, name: $0.value.name, dial: $0.value.dial) }
+        phoneContactsByDigits.map { key, value in
+            PhoneContactEntry(key: key, name: value.name, dial: value.dial,
+                              photo: value.photo.flatMap { Data(base64Encoded: $0) }.flatMap(NSImage.init(data:)))
+        }
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -1412,11 +1441,21 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     }
 
     private func phoneContactName(for number: String) -> String? {
+        phoneContactRecord(for: number)?.name
+    }
+
+    private func phoneContactRecord(for number: String) -> PhoneContactRecord? {
         let digits = number.filter(\.isNumber)
         guard !digits.isEmpty else { return nil }
-        return phoneContactsByDigits[digits]?.name ?? phoneContactsByDigits.first(where: { key, _ in
+        return phoneContactsByDigits[digits] ?? phoneContactsByDigits.first(where: { key, _ in
             min(key.count, digits.count) >= 7 && (key.hasSuffix(digits) || digits.hasSuffix(key))
-        })?.value.name
+        })?.value
+    }
+
+    private func phoneContactPhoto(for number: String) -> NSImage? {
+        guard let encoded = phoneContactRecord(for: number)?.photo,
+              let data = Data(base64Encoded: encoded) else { return nil }
+        return NSImage(data: data)
     }
 
     private func macContactName(for number: String) -> String? {
@@ -1451,7 +1490,10 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             let digits = (item["number"] ?? "").filter(\.isNumber)
             let name = (item["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let dial = (item["dial"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if digits.count >= 7 && !name.isEmpty { phoneContactsSyncBuffer[digits] = PhoneContactRecord(name: name, dial: dial.isEmpty ? digits : dial) }
+            let photo = item["photo"]
+            if digits.count >= 7 && !name.isEmpty {
+                phoneContactsSyncBuffer[digits] = PhoneContactRecord(name: name, dial: dial.isEmpty ? digits : dial, photo: photo)
+            }
         }
         guard j["done"] as? Bool == true else { return }
         receivingPhoneContacts = false
@@ -1460,6 +1502,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         savePhoneContactsCache()
         log("Phone contacts synced: \(phoneContactsByDigits.count) phone entries")
         if !call.callerNumber.isEmpty, let name = phoneContactName(for: call.callerNumber) { call.name = name }
+        if call.photo == nil { call.photo = phoneContactPhoto(for: call.callerNumber) }
         refresh()
     }
 
@@ -1474,7 +1517,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
 
     @objc func showContactPicker() {
         guard conn != nil else { return notice("Your phone isn't connected", "Connect Kitbridge to your phone before placing a call.") }
-        let entries = phoneContactsByDigits.map { PhoneContactEntry(key: $0.key, name: $0.value.name, dial: $0.value.dial) }
+        let entries = dashboardEntries()
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         guard !entries.isEmpty else { return notice("Contacts aren't synced yet", "Open the Kitbridge phone app and turn on Sync contacts to Mac.") }
         if let contactPickerWindow { contactPickerWindow.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
@@ -1542,6 +1585,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         call.held = j["held"] as? Bool ?? (state == "holding")
         if call.held { call.audioLive = false; call.audioLevel = 0 }
         if let b = j["photo"] as? String, let d = Data(base64Encoded: b) { call.photo = NSImage(data: d) }
+        else if call.photo == nil { call.photo = phoneContactPhoto(for: inferredNumber) }
         if call.state == "active" || call.state == "holding" {
             call.pending = ""
             if call.since == nil, let ms = j["since"] as? Double, ms > 0 { call.since = Date(timeIntervalSince1970: ms / 1000) }
@@ -1906,7 +1950,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
 
     func placeCall(_ n: String) {
         call.id = macOutgoingCallID; call.dialedNumber = n; call.callerNumber = n; call.name = phoneContactName(for: n) ?? macContactName(for: n) ?? n; call.app = "Phone"
-        call.state = "dialing"; call.can = []; call.photo = nil; call.since = nil; call.audioLive = false; call.pending = ""
+        call.state = "dialing"; call.can = []; call.photo = phoneContactPhoto(for: n); call.since = nil; call.audioLive = false; call.pending = ""
         recordRecentCall(number: n, direction: "outgoing")
         presentCallPanel()
         lookupMacContact(n)
