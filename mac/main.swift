@@ -931,6 +931,12 @@ private struct CallView: View {
         .shadow(color: Color(red: 0.94, green: 0.72, blue: 0.43).opacity(0.10), radius: 18, y: 2)
         .environment(\.colorScheme, .dark)
         .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        // Give the caller identity a real AppKit drag surface. SwiftUI Text and image
+        // views otherwise occupy the whole card and can swallow borderless-window drags.
+        // NSWindow performs the drag natively, so movement stays on AppKit's event loop.
+        .overlay(alignment: .leading) {
+            CallPanelDragHandle().frame(width: 224).frame(maxHeight: .infinity)
+        }
         .onReceive(tick) { now = $0 }
         .onAppear { pulse = true }
     }
@@ -2267,6 +2273,47 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
 private final class MovableHostingView<Content: View>: NSHostingView<Content> {
     var movesWindowWithMouseDown = false
     override var mouseDownCanMoveWindow: Bool { movesWindowWithMouseDown }
+}
+
+private struct CallPanelDragHandle: NSViewRepresentable {
+    func makeNSView(context: Context) -> CallPanelDragView { CallPanelDragView() }
+    func updateNSView(_ view: CallPanelDragView, context: Context) {}
+}
+
+/// Native drag handling over the non-interactive caller identity area. The answer,
+/// decline, mute and hang-up buttons sit outside this view and keep normal clicks.
+private final class CallPanelDragView: NSView {
+    private var initialPointer: NSPoint?
+    private var initialWindowOrigin: NSPoint?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        toolTip = "Drag the caller photo or name to move this panel"
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        toolTip = "Drag the caller photo or name to move this panel"
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        initialPointer = NSEvent.mouseLocation
+        initialWindowOrigin = window?.frame.origin
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window, let initialPointer, let initialWindowOrigin else { return }
+        let pointer = NSEvent.mouseLocation
+        // Move directly from AppKit's coalesced drag events. No SwiftUI state updates,
+        // animations or layout work run during the drag, so the panel follows the mouse.
+        window.setFrameOrigin(NSPoint(x: initialWindowOrigin.x + pointer.x - initialPointer.x,
+                                      y: initialWindowOrigin.y + pointer.y - initialPointer.y))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        initialPointer = nil
+        initialWindowOrigin = nil
+    }
 }
 
 if CommandLine.arguments.dropFirst().first == "--test" {
