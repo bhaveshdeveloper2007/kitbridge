@@ -291,11 +291,15 @@ pub fn parse_connect(output: &str) -> Result<(), ConnectFailure> {
     }
 }
 
-/// Addresses of `_adb-tls-connect._tcp` services from `adb mdns services`.
+/// Addresses of wireless ADB services from `adb mdns services`.
+/// Android's older `adb tcpip 5555` mode advertises `_adb._tcp`, while the
+/// newer Wireless debugging pairing flow advertises `_adb-tls-connect._tcp`.
 pub fn parse_mdns(output: &str) -> Vec<String> {
     output
         .lines()
-        .filter(|line| line.contains("_adb-tls-connect._tcp"))
+        .filter(|line| {
+            matches!(line.split_whitespace().nth(1), Some("_adb-tls-connect._tcp" | "_adb._tcp"))
+        })
         .filter_map(|line| line.split_whitespace().last().map(str::to_owned))
         .filter(|address| address.contains(':'))
         .collect()
