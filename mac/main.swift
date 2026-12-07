@@ -831,7 +831,6 @@ private struct CallView: View {
     @ObservedObject var dashboard: DashboardModel
     var act: (String) -> Void
     var toggleMic: () -> Void
-    var setRoute: (String) -> Void
     @State private var now = Date()
     @State private var pulse = false
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -859,30 +858,11 @@ private struct CallView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(m.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                 Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-                if !m.audioStatus.isEmpty {
-                    Text(m.audioStatus).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                }
             }
+            .frame(maxWidth: 150, alignment: .leading)
             Spacer(minLength: 6)
             if m.state == "active" || m.state == "holding" {
-                if m.audioLive { AudioWaveform(level: CGFloat(m.audioLevel)).frame(width: 72, height: 34) }
-                if m.advancedControls && m.can.contains(m.held ? "unhold" : "hold") {
-                    round(m.held ? "play.fill" : "pause.fill", m.held ? .orange : .white, m.held ? "Resume call" : "Hold call") { act(m.held ? "unhold" : "hold") }
-                }
-                if m.advancedControls && m.can.contains("merge") {
-                    round("person.2.fill", .white, "Merge calls") { act("merge") }
-                }
-                round("circle.grid.3x3.fill", .white, "Open keypad") { act("keypad") }
-                round(m.recording ? "record.circle.fill" : "record.circle", m.recording ? .red : .white, m.recording ? "Stop recording" : "Record call") { act("record") }
-                Menu {
-                    Button("Kitbridge / Mac") { setRoute("mac") }
-                    Button("Phone earpiece") { setRoute("earpiece") }
-                    Button("Phone speaker") { setRoute("speaker") }
-                } label: {
-                    Image(systemName: dashboard.audioRoute == "mac" ? "laptopcomputer.and.iphone" : dashboard.audioRoute == "speaker" ? "speaker.wave.2" : "iphone.gen3")
-                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                        .frame(width: 36, height: 36).background(Color.white.opacity(0.14), in: Circle())
-                }.menuStyle(.borderlessButton).help("Call audio route")
+                if m.audioLive { AudioWaveform(level: CGFloat(m.audioLevel)).frame(width: 68, height: 32) }
                 if dashboard.audioRoute == "mac" {
                     round(m.macMicMuted ? "mic.slash.fill" : "mic.fill", m.macMicMuted ? .gray : .white,
                           m.macMicMuted ? "Unmute Mac microphone" : "Mute Mac microphone") { toggleMic() }
@@ -895,8 +875,8 @@ private struct CallView: View {
                 round("phone.down.fill", .red, "End") { act("hangup") }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .frame(width: 760)
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(width: 480)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.black.opacity(0.86)))
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay {
@@ -1566,12 +1546,12 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                         backing: .buffered, defer: false)
         p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
         p.identifier = NSUserInterfaceItemIdentifier("kitbridge-call-panel")
-        p.level = .statusBar; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        p.level = .statusBar; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.isMovable = true
         p.isMovableByWindowBackground = true
         let v = MovableHostingView(rootView: CallView(m: call, dashboard: dashboard,
                                                  act: { [weak self] a in self?.callAct(a) },
-                                                 toggleMic: { [weak self] in self?.toggleMacMic() },
-                                                 setRoute: { [weak self] route in self?.setCallAudioRoute(route) }))
+                                                 toggleMic: { [weak self] in self?.toggleMacMic() }))
         v.movesWindowWithMouseDown = true
         p.contentView = v
         let size = v.fittingSize
