@@ -54,6 +54,7 @@ ok adb shell pm grant "$P" android.permission.CALL_PHONE                    # ca
 ok adb shell pm grant "$P" android.permission.ANSWER_PHONE_CALLS            # answer / decline / end calls from the Mac
 ok adb shell pm grant "$P" android.permission.READ_PHONE_STATE              # is a call ringing?
 ok adb shell pm grant "$P" android.permission.READ_CONTACTS                 # sync contact names to the Mac call panel
+ok adb shell pm grant "$P" android.permission.READ_CALL_LOG                 # caller's number (so the name) on incoming calls
 ok adb shell appops set "$P" RECEIVE_SENSITIVE_NOTIFICATIONS allow          # Android 15+: unredacted OTPs
 ok adb shell appops set "$P" RUN_ANY_IN_BACKGROUND allow
 ok adb shell dumpsys deviceidle whitelist +"$P"                             # no battery-saver disconnects

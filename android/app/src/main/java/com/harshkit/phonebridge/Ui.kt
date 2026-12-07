@@ -421,7 +421,7 @@ class MainActivity : KitActivity() {
             if (!sms) Triple("Full SMS text for OTPs", 0xFF34C759.toInt(), { requestPermissions(arrayOf(Manifest.permission.RECEIVE_SMS), 1) }) else null,
             if (!dialer) Triple("Calls on your Mac (answer, end, dial)", 0xFF34C759.toInt(), { requestPermissions(arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.ANSWER_PHONE_CALLS), 2) }) else null,
             if (!contacts && Link.prefs.getBoolean("contacts_sync", true)) Triple("Contacts for caller names", 0xFF5E5CE6.toInt(), { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 3) }) else null,
-            if (!callLog) Triple("Recent calls on your Mac", 0xFF5E5CE6.toInt(), { requestPermissions(arrayOf(Manifest.permission.READ_CALL_LOG), 4) }) else null,
+            if (!callLog) Triple("Caller names and recent calls", 0xFF5E5CE6.toInt(), { requestPermissions(arrayOf(Manifest.permission.READ_CALL_LOG), 4) }) else null,
         )
         items.forEachIndexed { i, (label, c, go) ->
             g.addView(row(label, c, android.R.drawable.ic_dialog_alert, last = i == items.lastIndex) { r ->

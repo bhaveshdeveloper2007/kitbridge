@@ -1055,10 +1055,14 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard sender === mainWindow else { return true }
         sender.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
         return false
     }
 
     func showMainWindow() {
+        // Show a Dock icon while the dashboard is open. Once it is closed, keep the
+        // menu-bar service running without leaving a Dock icon or running indicator.
+        NSApp.setActivationPolicy(.regular)
         if let mainWindow {
             mainWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -1509,7 +1513,9 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         stopRing()
         stopCallAudio()
         guard let p = callPanel else { return }
-        callPanel = nil; call.id = ""; call.dialedNumber = ""; call.callerNumber = ""; call.since = nil; call.audioLive = false; call.audioLevel = 0; refresh()
+        callPanel = nil; call.id = ""; call.dialedNumber = ""; call.callerNumber = ""; call.since = nil; call.audioLive = false; call.audioLevel = 0
+        // A finished call must not leave its name on the panel: the next caller may be unknown.
+        call.name = ""; call.app = ""; call.photo = nil; call.can = []; call.state = "ringing"; refresh()
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; p.animator().alphaValue = 0 },
                                              completionHandler: { [weak self] in if self?.callPanel == nil { p.orderOut(nil) } })
     }
