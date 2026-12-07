@@ -224,7 +224,11 @@ object Link {
     private fun nap(ms: Long) { wake.drainPermits(); wake.tryAcquire(ms, TimeUnit.MILLISECONDS) }
     fun kick() { if (!connected) wake.release() }
 
-    fun reconnect() { runCatching { sock?.close() } }
+    /** Close the current session and wake the retry loop immediately (e.g. after pairing changes). */
+    fun reconnect() {
+        runCatching { sock?.close() }
+        wake.release()
+    }
 
     /** Use a Mac code from the Mac's menu: its last address number (e.g. "36"), or a full IP. */
     fun useCode(code: String): Boolean {

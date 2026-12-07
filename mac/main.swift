@@ -1097,6 +1097,10 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
 
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [unowned self] _ in pollClipboard() }
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [unowned self] _ in send(["t": "ping"]) } // keeps a locked phone's link alive (it gives up after 25 s of silence)
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.ensureUSBReverseTunnel()
+        }
+        ensureUSBReverseTunnel()
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [unowned self] _ in checkAlerts() } // notices when you turn alerts on
         refresh()
         DispatchQueue.main.async { [weak self] in self?.showMainWindow() }
@@ -1674,6 +1678,41 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         }
     }
 
+    /// Keep call audio's ADB reverse tunnel available when a USB-connected phone reconnects.
+    /// The encrypted phone-to-Mac link still prefers Wi-Fi and is unaffected by ADB routing.
+    private func ensureUSBReverseTunnel() {
+        let preferredSerial = phoneADBAddress
+        DispatchQueue.global(qos: .utility).async {
+            let candidates = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb", "/opt/homebrew/share/android-commandlinetools/platform-tools/adb"]
+            guard let adb = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return }
+            func run(_ args: [String]) -> (Int32, String) {
+                let p = Process(), out = Pipe()
+                p.executableURL = URL(fileURLWithPath: adb); p.arguments = args
+                p.standardOutput = out; p.standardError = out
+                do { try p.run(); p.waitUntilExit() } catch { return (-1, "") }
+                return (p.terminationStatus, String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+            }
+            let (status, list) = run(["devices"])
+            guard status == 0 else { return }
+            let devices = list.split(whereSeparator: \.isNewline).compactMap { line -> String? in
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                return fields.count > 1 && fields[1] == "device" ? String(fields[0]) : nil
+            }
+            let serial: String?
+            if let preferred = preferredSerial, devices.contains(preferred) { serial = preferred }
+            else {
+                let usbDevices = devices.filter { !$0.contains(":") }
+                serial = usbDevices.count == 1 ? usbDevices[0] : nil
+            }
+            guard let serial else { return }
+            let (_, reverseList) = run(["-s", serial, "reverse", "--list"])
+            guard !reverseList.split(whereSeparator: \.isNewline).contains(where: { $0.contains("tcp:47812") && $0.contains("tcp:47811") }) else { return }
+            if run(["-s", serial, "reverse", "tcp:47812", "tcp:47811"]).0 == 0 {
+                log("USB call-audio tunnel restored for connected phone")
+            }
+        }
+    }
+
     private func endCurrentPhoneCallOverADB(completion: @escaping (Bool) -> Void) {
         runADBOnConnectedPhone(["shell", "input", "keyevent", "KEYCODE_ENDCALL"]) { ok, _ in completion(ok) }
     }
@@ -1936,9 +1975,9 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     func frame(_ s: Session, _ body: Data) -> Bool {
         guard let sk = s.key else {
             // Handshake: the phone's ephemeral key, sealed with the paired key.
-            guard let box = try? AES.GCM.SealedBox(combined: body),
-                  let phonePub = try? AES.GCM.open(box, using: key), // wrong key = stranger
-                  let peer = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: phonePub) else { return false }
+            guard let box = try? AES.GCM.SealedBox(combined: body) else { log("phone handshake rejected: malformed AES-GCM envelope (\(body.count) bytes)"); return false }
+            guard let phonePub = try? AES.GCM.open(box, using: key) else { log("phone handshake rejected: pairing-key authentication failed"); return false }
+            guard let peer = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: phonePub) else { log("phone handshake rejected: invalid X25519 public key (\(phonePub.count) bytes)"); return false }
             let eph = Curve25519.KeyAgreement.PrivateKey()
             let macPub = eph.publicKey.rawRepresentation
             guard let reply = try? AES.GCM.seal(macPub, using: key).combined,
