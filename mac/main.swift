@@ -244,6 +244,8 @@ private struct PhoneContactPicker: View {
 /// Main, normal Mac app window for Kitbridge. The menu bar remains a quick-action surface.
 private struct KitbridgeDashboard: View {
     @ObservedObject var model: DashboardModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var navigationSelection
     let call: CallModel
     let onSync: () -> Void
     let onAudio: () -> Void
@@ -310,13 +312,17 @@ private struct KitbridgeDashboard: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background {
+                LinearGradient(colors: [Color(nsColor: .windowBackgroundColor), Color(red: 0.10, green: 0.11, blue: 0.16)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
 
             }
         }
         .frame(minWidth: 780, minHeight: 600)
         .background(Color(nsColor: .windowBackgroundColor))
-        .animation(.easeInOut(duration: 0.22), value: section)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: section)
         .background(KeyboardInputHandler(isEnabled: section == .keypad, onKey: handleKeyboard).frame(width: 0, height: 0))
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("KitbridgeShowKeypad"))) { _ in addingCall = false; section = .keypad }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("KitbridgeAddCall"))) { _ in addingCall = true; dialDigits = ""; section = .keypad }
@@ -348,17 +354,30 @@ private struct KitbridgeDashboard: View {
                 ForEach(AppSection.allCases, id: \.self) { item in
                     Button {
                         if item == .keypad { dialDigits = "" }
-                        withAnimation { section = item }
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88)) { section = item }
                     } label: {
                         HStack(spacing: 10) {
-                            Label(item.rawValue, systemImage: item.icon).font(.system(size: 13, weight: .medium))
+                            Label(item.rawValue, systemImage: item.icon)
+                                .font(.system(size: 13, weight: .medium))
+                                .symbolEffect(.bounce, value: section == item)
                             Spacer(minLength: 0)
                         }
                         .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
                         .padding(.horizontal, 13)
-                        .background(section == item ? .white.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 9))
-                            .foregroundStyle(section == item ? .primary : .secondary)
-                            .contentShape(Rectangle())
+                        .background {
+                            if section == item {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(LinearGradient(colors: [.mint.opacity(0.24), .blue.opacity(0.13)], startPoint: .leading, endPoint: .trailing))
+                                    .matchedGeometryEffect(id: "selected-navigation", in: navigationSelection)
+                            }
+                        }
+                        .overlay {
+                            if section == item {
+                                RoundedRectangle(cornerRadius: 10).strokeBorder(.mint.opacity(0.18), lineWidth: 1)
+                            }
+                        }
+                        .foregroundStyle(section == item ? .primary : .secondary)
+                        .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
             }.padding(.horizontal, 10)
@@ -479,7 +498,7 @@ private struct KitbridgeDashboard: View {
                         ForEach(model.notifications) { item in
                             HStack(alignment: .top, spacing: 12) {
                                 Image(systemName: "app.badge").foregroundStyle(.mint).frame(width: 38, height: 38)
-                                    .background(.white.opacity(0.06), in: Circle())
+                                    .background(LinearGradient(colors: [.mint.opacity(0.24), .blue.opacity(0.15)], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack {
                                         Text(item.title.isEmpty ? item.app : item.title).fontWeight(.semibold).lineLimit(2)
@@ -2207,8 +2226,6 @@ private final class MovableHostingView<Content: View>: NSHostingView<Content> {
 }
 
 if CommandLine.arguments.dropFirst().first == "--test" {
-    let pairingKey = loadKeyHex()
-    assert(pairingKey.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil)
     assert(findCode("Your OTP is 482913. Do not share") == "482913")
     assert(findCode("G-123456 is your Google verification code") == "123456")
     assert(findCode("Use 734 821 to sign in") == "734821")

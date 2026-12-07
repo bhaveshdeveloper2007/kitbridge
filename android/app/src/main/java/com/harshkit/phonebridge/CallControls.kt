@@ -3,6 +3,11 @@ package com.harshkit.phonebridge
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.animation.ValueAnimator
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,6 +18,7 @@ import android.app.role.RoleManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.GridLayout
 import android.widget.LinearLayout
@@ -157,24 +163,71 @@ class KitbridgeInCallService : InCallService() {
 }
 
 /** Phone-side UI required when the user chooses Kitbridge as the Android dialer. */
+private class LiveCallWaveView(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF67E8D5.toInt() }
+    private val density = resources.displayMetrics.density
+    private var phase = 0f
+    private val motion = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 920
+        repeatCount = ValueAnimator.INFINITE
+        addUpdateListener { phase = it.animatedValue as Float; invalidate() }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (ValueAnimator.areAnimatorsEnabled()) motion.start()
+    }
+    override fun onDetachedFromWindow() { motion.cancel(); super.onDetachedFromWindow() }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val count = 25
+        val gap = 3f * density
+        val bar = (width - gap * (count - 1)) / count
+        val centerY = height / 2f
+        val maxHeight = height * 0.88f
+        repeat(count) { index ->
+            val envelope = 0.25 + 0.75 * kotlin.math.abs(kotlin.math.sin(index * 0.58 + phase * Math.PI * 2))
+            val h = (maxHeight * envelope).toFloat()
+            val x = index * (bar + gap)
+            canvas.drawRoundRect(RectF(x, centerY - h / 2, x + bar, centerY + h / 2), bar, bar, paint)
+        }
+    }
+}
+
 class PhoneInCallActivity : KitActivity() {
     private lateinit var title: TextView
     private lateinit var subtitle: TextView
+    private lateinit var avatar: TextView
+    private lateinit var wave: LiveCallWaveView
     private lateinit var controls: LinearLayout
     private val main = Handler(Looper.getMainLooper())
     private var ringtone: Ringtone? = null
+    private var renderedSignature = ""
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        title = text("Phone call", 28f, android.graphics.Color.WHITE, android.graphics.Typeface.DEFAULT_BOLD)
-        subtitle = text("", 16f, 0xFF8E8E93.toInt())
+        title = text("Phone call", 27f, android.graphics.Color.WHITE, android.graphics.Typeface.DEFAULT_BOLD).apply { gravity = Gravity.CENTER; maxLines = 1 }
+        subtitle = text("", 15f, 0xFF9BA3B8.toInt()).apply { gravity = Gravity.CENTER }
+        avatar = text("•", 42f, android.graphics.Color.WHITE, android.graphics.Typeface.DEFAULT_BOLD).apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF6175F5.toInt(), 0xFF8A5BE6.toInt())).apply { shape = GradientDrawable.OVAL }
+            elevation = dp(12).toFloat()
+        }
+        wave = LiveCallWaveView(this)
         controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            setPadding(dp(24), dp(40), dp(24), dp(40)); setBackgroundColor(0xFF000000.toInt())
-            addView(title); addView(subtitle, lp(top = 10, bottom = 28)); addView(controls)
+            setPadding(dp(24), dp(36), dp(24), dp(32))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF111522.toInt(), 0xFF08090E.toInt()))
+            addView(avatar, LinearLayout.LayoutParams(dp(116), dp(116)).apply { bottomMargin = dp(28) })
+            addView(title)
+            addView(subtitle, lp(top = 8, bottom = 14))
+            addView(wave, LinearLayout.LayoutParams(dp(236), dp(48)).apply { bottomMargin = dp(30) })
+            addView(controls)
         }
         setContentView(root)
+        animateEntrance(root)
         refresh()
     }
 
@@ -189,32 +242,56 @@ class PhoneInCallActivity : KitActivity() {
         if (call == null) { finish(); return }
         val number = call.details.handle?.schemeSpecificPart.orEmpty()
         title.text = PhoneContacts.nameForNumber(number) ?: number.ifBlank { "Phone call" }
+        avatar.text = title.text.toString().split(" ").filter { it.isNotBlank() }.take(2).mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString("").ifBlank { "•" }
         subtitle.text = when (call.state) {
             Call.STATE_RINGING -> "Incoming call"
             Call.STATE_HOLDING -> "On hold"
             Call.STATE_DIALING, Call.STATE_CONNECTING -> "Calling…"
-            else -> "Connected"
+            else -> {
+                val start = call.details.connectTimeMillis
+                val elapsed = if (start > 0) ((System.currentTimeMillis() - start) / 1000).coerceAtLeast(0) else 0
+                "Connected · %d:%02d".format(elapsed / 60, elapsed % 60)
+            }
         }
+        wave.visibility = if (call.state == Call.STATE_ACTIVE) View.VISIBLE else View.INVISIBLE
         if (call.state == Call.STATE_RINGING) startRingtone() else stopRingtone()
+        val signature = "${calls.size}:${call.state}:${call.details.callCapabilities}:${call.conferenceableCalls.size}"
+        if (signature == renderedSignature) return
+        renderedSignature = signature
         controls.removeAllViews()
         val id = calls.firstOrNull { it === call }?.let { c -> "telecom-${c.details.creationTimeMillis}-${number.hashCode()}-${System.identityHashCode(c)}" } ?: return
-        fun button(label: String, action: String, digit: String = "") {
-            controls.addView(Button(this).apply { text = label; minHeight = dp(48); setOnClickListener { KitbridgeInCallService.act(id, action, digit); refresh() } }, lp(bottom = 8))
+        fun action(label: String, verb: String, color: Int, digit: String = "") =
+            actionButton(label, color) { KitbridgeInCallService.act(id, verb, digit); refresh() }
+        fun row(vararg buttons: Button) {
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER; orientation = LinearLayout.HORIZONTAL }
+            buttons.forEachIndexed { index, button ->
+                line.addView(button, LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (index > 0) marginStart = dp(8) })
+            }
+            controls.addView(line, lp(bottom = 10))
         }
-        if (call.state == Call.STATE_RINGING) { button("Answer", "answer"); button("Decline", "decline") }
+        if (call.state == Call.STATE_RINGING) {
+            row(action("Decline", "decline", 0xFFE83F62.toInt()), action("Answer", "answer", 0xFF22B98A.toInt()))
+        }
         else {
-            button(if (call.state == Call.STATE_HOLDING) "Resume" else "Hold", if (call.state == Call.STATE_HOLDING) "unhold" else "hold")
-            controls.addView(Button(this).apply { text = "Add call"; minHeight = dp(48); setOnClickListener { startActivity(Intent(Intent.ACTION_DIAL)) } }, lp(bottom = 8))
-            button("Mute / unmute", "mute"); button("Speaker", "speaker")
-            button("End call", "hangup")
-            if (call.conferenceableCalls.isNotEmpty()) button("Merge calls", "merge")
+            row(
+                action("Mute", "mute", 0xFF42485A.toInt()),
+                action("Speaker", "speaker", 0xFF42485A.toInt()),
+                action(if (call.state == Call.STATE_HOLDING) "Resume" else "Hold", if (call.state == Call.STATE_HOLDING) "unhold" else "hold", 0xFF6957D9.toInt())
+            )
+            val extra = mutableListOf(
+                actionButton("Add call", 0xFF42485A.toInt()) { startActivity(Intent(Intent.ACTION_DIAL)) }
+            )
+            if (call.conferenceableCalls.isNotEmpty()) extra += action("Merge", "merge", 0xFF6957D9.toInt())
+            row(*extra.toTypedArray())
+            val pad = GridLayout(this).apply { columnCount = 3; useDefaultMargins = false }
+            listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#").forEach { digit ->
+                val key = actionButton(digit, 0xFF272C39.toInt()) { KitbridgeInCallService.act(id, "dtmf", digit) }
+                pad.addView(key, GridLayout.LayoutParams().apply { width = dp(68); height = dp(45); setMargins(dp(4), dp(3), dp(4), dp(3)) })
+            }
+            controls.addView(pad, lp(bottom = 8))
+            controls.addView(actionButton("End call", 0xFFE83F62.toInt()) { KitbridgeInCallService.act(id, "hangup"); refresh() },
+                LinearLayout.LayoutParams(dp(210), dp(50)).apply { gravity = Gravity.CENTER })
         }
-        val pad = GridLayout(this).apply { columnCount = 3 }
-        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#").forEach { d ->
-            pad.addView(Button(this).apply { text = d; setOnClickListener { KitbridgeInCallService.act(id, "dtmf", d) } }, GridLayout.LayoutParams().apply { width = dp(72); height = dp(52) })
-        }
-        controls.addView(pad)
-        if (calls.count { it.state == Call.STATE_ACTIVE || it.state == Call.STATE_HOLDING } > 1) button("Merge conference", "merge")
     }
 
     private fun startRingtone() {
@@ -236,15 +313,15 @@ class PhoneDialerActivity : KitActivity() {
         col.addView(number, lp(bottom = 16))
         listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#").chunked(3).forEach { row ->
             val line = LinearLayout(this).apply { gravity = Gravity.CENTER }
-            row.forEach { digit -> line.addView(Button(this).apply { text = digit; setOnClickListener { number.append(digit) } }, LinearLayout.LayoutParams(dp(76), dp(58))) }
+            row.forEach { digit -> line.addView(actionButton(digit, 0xFF292E3D.toInt()) { number.append(digit) }, LinearLayout.LayoutParams(dp(76), dp(58))) }
             col.addView(line)
         }
-        col.addView(Button(this).apply { text = "Call"; setOnClickListener {
+        col.addView(actionButton("Call", 0xFF22B98A.toInt()) {
             val uri = android.net.Uri.fromParts("tel", number.text.toString(), null)
             runCatching { getSystemService(TelecomManager::class.java).placeCall(uri, Bundle()) }
                 .onFailure { Toast.makeText(this@PhoneDialerActivity, "Call couldn't start", Toast.LENGTH_SHORT).show() }
             finish()
-        } }, lp(top = 14))
+        }, lp(top = 14))
         setContentView(col)
     }
 }

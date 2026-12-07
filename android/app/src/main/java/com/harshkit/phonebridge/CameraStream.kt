@@ -65,25 +65,26 @@ class PhoneCameraActivity : KitActivity() {
         })
         status = text("Not streaming", 16f, 0xFF8E8E93.toInt(), android.graphics.Typeface.DEFAULT_BOLD).apply { gravity = Gravity.CENTER; setPadding(0, dp(18), 0, dp(12)) }
         card.addView(status)
-        start = Button(this).apply {
-            text = "Start streaming"
-            minHeight = dp(48)
-            setOnClickListener { requestCapture() }
-        }
+        start = actionButton("Start streaming", 0xFF22B98A.toInt()) { requestCapture() }
         card.addView(start, lp(bottom = 8))
-        lens = Button(this).apply { minHeight = dp(48); setOnClickListener { front = !front; sendConfig() } }
+        lens = actionButton("Camera: Rear", 0xFF42485A.toInt()) { front = !front; sendConfig() }
         card.addView(lens, lp(bottom = 8))
-        quality = Button(this).apply { minHeight = dp(48); setOnClickListener { qualityIndex = (qualityIndex + 1) % sizes.size; sendConfig() } }
+        quality = actionButton("Quality: 720p", 0xFF42485A.toInt()) { qualityIndex = (qualityIndex + 1) % sizes.size; sendConfig() }
         card.addView(quality, lp(bottom = 8))
-        mic = Button(this).apply { minHeight = dp(48); setOnClickListener { micEnabled = !micEnabled; sendConfig() } }
+        mic = actionButton("Microphone: On", 0xFF42485A.toInt()) { micEnabled = !micEnabled; sendConfig() }
         card.addView(mic, lp())
         col.addView(card, lp(bottom = 14))
         col.addView(text("System camera support on the Mac requires Kitbridge’s camera extension. System microphone support requires its audio driver. The live preview and microphone meter work inside Kitbridge while those extensions are being completed and approved.", 13f, 0xFF8E8E93.toInt()).apply {
             setLineSpacing(0f, 1.2f)
         })
         setContentView(android.widget.ScrollView(this).apply {
-            setBackgroundColor(0xFF000000.toInt()); isVerticalScrollBarEnabled = false; addView(col)
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF111522.toInt(), 0xFF08090E.toInt())
+            )
+            isVerticalScrollBarEnabled = false; addView(col)
         })
+        animateEntrance(col)
         refreshLabels()
         updateStatus()
     }

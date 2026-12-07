@@ -14,6 +14,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.os.Handler
@@ -25,6 +26,7 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -60,10 +62,16 @@ private val HEAVY = Typeface.create(Typeface.create("sans-serif", Typeface.NORMA
  */
 class BridgeView(c: Context) : View(c) {
     var connected = false
-        set(v) { if (field != v) { field = v; if (v) pulse.start() else pulse.cancel(); invalidate() } }
+        set(v) {
+            if (field != v) {
+                field = v
+                if (v && ValueAnimator.areAnimatorsEnabled()) pulse.start() else pulse.cancel()
+                invalidate()
+            }
+        }
     private var t = 0f
     private val pulse = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 1800; repeatCount = ValueAnimator.INFINITE
+        duration = 1500; repeatCount = ValueAnimator.INFINITE
         interpolator = android.view.animation.AccelerateDecelerateInterpolator()
         addUpdateListener { t = it.animatedValue as Float; invalidate() }
     }
@@ -71,6 +79,7 @@ class BridgeView(c: Context) : View(c) {
     private val d = resources.displayMetrics.density
 
     override fun onDetachedFromWindow() { super.onDetachedFromWindow(); pulse.cancel() }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); if (connected && ValueAnimator.areAnimatorsEnabled()) pulse.start() }
 
     override fun onDraw(cv: Canvas) {
         val h = height.toFloat(); val w = width.toFloat(); val cy = h / 2
@@ -165,12 +174,18 @@ abstract class KitActivity : Activity() {
     }
 
     protected fun card() = LinearLayout(this).apply {
-        background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(CARD) }
+        background = GradientDrawable().apply {
+            cornerRadius = dp(20).toFloat()
+            setColor(CARD)
+            setStroke(dp(1), 0xFF2C2E39.toInt())
+        }
         setPadding(dp(18), dp(18), dp(18), dp(18))
+        elevation = dp(3).toFloat()
     }
 
     protected fun tile(parent: LinearLayout, label: String, color: Int, endMargin: Int, onClick: () -> Unit = {}): TextView {
-        val t = card().apply { orientation = LinearLayout.VERTICAL; setOnClickListener { onClick() } }
+        val t = card().apply { orientation = LinearLayout.VERTICAL; isClickable = true; isFocusable = true; setOnClickListener { onClick() } }
+        animatePress(t)
         t.addView(text(label, 15f, color, BOLD), lp(bottom = 8))
         val v = text("—", 28f, Color.WHITE, HEAVY).apply { maxLines = 1 }
         t.addView(v)
@@ -190,6 +205,7 @@ abstract class KitActivity : Activity() {
         wrap.addView(r)
         if (!last) wrap.addView(View(this).apply { setBackgroundColor(SEP) },
             LinearLayout.LayoutParams(-1, maxOf(1, dp(0.5))).apply { marginStart = dp(60) })
+        animatePress(wrap)
         return wrap
     }
 
@@ -206,6 +222,52 @@ abstract class KitActivity : Activity() {
         trackTintList = null; thumbTintList = null; showText = false; switchMinWidth = dp(51)
         isChecked = on
         setOnCheckedChangeListener { v, b -> v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); changed(b) }
+    }
+
+    /** A restrained gradient action with Android ripple + a small press response. */
+    protected fun actionButton(label: String, accent: Int = BLUE, onClick: () -> Unit) =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            typeface = BOLD
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            minHeight = dp(50)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x44FFFFFF),
+                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, shade(accent, 0.72f))).apply {
+                    cornerRadius = dp(15).toFloat()
+                    setStroke(dp(1), 0x55FFFFFF)
+                },
+                null
+            )
+            setOnClickListener { onClick() }
+            animatePress(this)
+        }
+
+    protected fun animatePress(view: View) {
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.975f).scaleY(0.975f).setDuration(90).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(170)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+            }
+            false
+        }
+    }
+
+    private fun shade(color: Int, amount: Float): Int {
+        val a = Color.alpha(color)
+        return Color.argb(a, (Color.red(color) * amount).toInt(), (Color.green(color) * amount).toInt(), (Color.blue(color) * amount).toInt())
+    }
+
+    protected fun animateEntrance(view: View) {
+        view.alpha = 0f
+        view.translationY = dp(8).toFloat()
+        view.animate().alpha(1f).translationY(0f).setDuration(240)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
     }
 
     protected fun lp(top: Int = 0, bottom: Int = 0) =
@@ -239,7 +301,15 @@ class MainActivity : KitActivity() {
         col.addView(head, lp(top = 2, bottom = 14))
 
         // Hero: the bridge itself, who it's linked to, and how fast.
-        val hero = card().apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(18), dp(22), dp(18), dp(20)) }
+        val hero = card().apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF20243A.toInt(), 0xFF1A1B23.toInt())).apply {
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), 0xFF383B52.toInt())
+            }
+            setPadding(dp(18), dp(22), dp(18), dp(20))
+            elevation = dp(7).toFloat()
+        }
         bridge = BridgeView(this)
         hero.addView(bridge, LinearLayout.LayoutParams(-1, dp(118)))
         heroTitle = text("", 20f, Color.WHITE, BOLD).apply { gravity = Gravity.CENTER }
@@ -269,10 +339,8 @@ class MainActivity : KitActivity() {
         media.addView(text("Start streaming from this phone. Keep Kitbridge connected to your Mac.", 14f, GREY).apply {
             setLineSpacing(0f, 1.2f); setPadding(0, dp(7), 0, dp(12))
         })
-        media.addView(Button(this).apply {
-            text = "Open Camera & Mic"
-            minHeight = dp(48)
-            setOnClickListener { startActivity(Intent(this@MainActivity, PhoneCameraActivity::class.java)) }
+        media.addView(actionButton("Open Camera & Mic", 0xFF5865E8.toInt()) {
+            startActivity(Intent(this@MainActivity, PhoneCameraActivity::class.java))
         })
         col.addView(media, lp(bottom = 26))
 
@@ -282,13 +350,9 @@ class MainActivity : KitActivity() {
         security.addView(text(Link.macName.ifEmpty { "Your Mac" }, 19f, Color.WHITE, BOLD))
         macSecurity = text("Waiting for Mac status", 15f, GREY).apply { setPadding(0, dp(8), 0, dp(12)) }
         security.addView(macSecurity)
-        macSecurityAction = Button(this).apply {
-            text = "Lock Mac"
-            minHeight = dp(48)
-            setOnClickListener {
-                Link.queueMacSecurityAction("mac.lockRequest")
-                macSecurity.text = "Requesting a secure lock…"
-            }
+        macSecurityAction = actionButton("Lock Mac", 0xFFE83F62.toInt()) {
+            Link.queueMacSecurityAction("mac.lockRequest")
+            macSecurity.text = "Requesting a secure lock…"
         }
         security.addView(macSecurityAction, lp())
         col.addView(security, lp(bottom = 26))
@@ -346,6 +410,7 @@ class MainActivity : KitActivity() {
                 col.setPadding(dp(16), dp(16), dp(16), bars.bottom + dp(32)); ins
             }
         })
+        animateEntrance(col)
     }
 
     override fun onResume() {
@@ -450,15 +515,11 @@ class MainActivity : KitActivity() {
         advanced.addView(text("Android requires you to choose Kitbridge as the default phone app. You can switch back to your previous app in Android Settings at any time. Hold and merge appear only when your carrier supports them.", 13f, GREY).apply {
             setLineSpacing(0f, 1.2f); setPadding(0, dp(6), 0, dp(12))
         })
-        advanced.addView(Button(this).apply {
-            text = if (KitbridgeInCallService.roleHeld(this@MainActivity)) "Advanced call controls enabled" else "Enable advanced call controls"
-            isEnabled = !KitbridgeInCallService.roleHeld(this@MainActivity)
-            setOnClickListener {
+        advanced.addView(actionButton(if (KitbridgeInCallService.roleHeld(this@MainActivity)) "Advanced call controls enabled" else "Enable advanced call controls", 0xFF5E5CE6.toInt()) {
                 if (!KitbridgeInCallService.requestDialerRole(this@MainActivity)) {
                     Toast.makeText(this@MainActivity, "Android couldn't open the phone-app selection", Toast.LENGTH_LONG).show()
                 }
-            }
-        })
+            }.apply { isEnabled = !KitbridgeInCallService.roleHeld(this@MainActivity) })
         perms.addView(advanced)
     }
 
