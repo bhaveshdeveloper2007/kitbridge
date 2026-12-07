@@ -51,7 +51,21 @@ impl PlayoutBuffer {
         for (slot, sample) in out.iter_mut().zip(self.samples.drain(..available)) {
             *slot = sample;
         }
-        out[available..].fill(0.0);
+        if self.playing && available < out.len() && available > 0 {
+            // Fade a short underrun tail instead of cutting the last voice
+            // sample straight to zero, which makes Wi-Fi jitter sound like a click.
+            let fade_before = available.min(240);
+            let fade_after = (out.len() - available).min(240);
+            let fade_start = available - fade_before;
+            let fade_len = fade_before + fade_after;
+            let level = out[fade_start];
+            for (index, sample) in out[fade_start..fade_start + fade_len].iter_mut().enumerate() {
+                *sample = level * (1.0 - (index + 1) as f32 / fade_len as f32);
+            }
+            out[fade_start + fade_len..].fill(0.0);
+        } else {
+            out[available..].fill(0.0);
+        }
         if self.playing && available < out.len() {
             self.playing = false;
         }
@@ -80,18 +94,18 @@ mod tests {
     }
 
     #[test]
-    fn goes_quiet_and_refills_after_running_dry() {
+    fn fades_to_quiet_and_refills_after_running_dry() {
         let mut buffer = PlayoutBuffer::new(2, 16);
         buffer.push(&[0.1, 0.2, 0.3]);
         let mut out = [9.0; 4];
         buffer.fill(&mut out);
-        assert_eq!(out, [0.1, 0.2, 0.3, 0.0]);
+        assert_eq!(out, [0.075, 0.05, 0.025, 0.0]);
         buffer.push(&[0.4]);
         buffer.fill(&mut out);
         assert_eq!(out, [0.0; 4], "must refill to target before resuming");
         buffer.push(&[0.5]);
         buffer.fill(&mut out);
-        assert_eq!(out, [0.4, 0.5, 0.0, 0.0]);
+        assert_eq!(out, [0.3, 0.2, 0.1, 0.0]);
     }
 
     #[test]

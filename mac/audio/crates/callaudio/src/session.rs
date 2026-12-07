@@ -586,7 +586,7 @@ mod tests {
                     seen.push(format!("gone {}", result.is_err()));
                     break;
                 }
-                Input::Microphone(_) => {}
+                _ => {}
             }
         }
         reader.join().unwrap();

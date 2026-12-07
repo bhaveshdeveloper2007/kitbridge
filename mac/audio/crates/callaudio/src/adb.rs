@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn explains_failures_with_the_address() {
         let text = ConnectFailure::Refused.explain("10.0.0.2:5555");
-        assert!(text.contains("10.0.0.2:5555") && text.contains("Set up wireless"), "{text}");
+        assert!(text.contains("10.0.0.2:5555") && text.contains("Wireless debugging"), "{text}");
     }
 
     #[test]
