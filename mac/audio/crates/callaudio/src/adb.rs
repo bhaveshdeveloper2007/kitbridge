@@ -161,6 +161,7 @@ impl Adb {
     pub fn spawn_shell(&self, serial: &str, command: &str) -> std::io::Result<Child> {
         Command::new(&self.path)
             .args(["-s", serial, "shell", command])
+            .env("ADB_MDNS", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -170,6 +171,7 @@ impl Adb {
     fn run(&self, action: &'static str, args: &[&str], timeout: Duration) -> Result<String, AdbError> {
         let mut child = Command::new(&self.path)
             .args(args)
+            .env("ADB_MDNS", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

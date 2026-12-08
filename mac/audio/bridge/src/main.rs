@@ -2,7 +2,7 @@ use std::io::{self, BufRead};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use callaudio::{Adb, ConnectionMode, ConnectionPrefs, Session, SessionConfig, SessionEvent};
+use callaudio::{set_up_wireless, Adb, ConnectionMode, ConnectionPrefs, Session, SessionConfig, SessionEvent};
 
 fn main() {
     if let Err(error) = run() {
@@ -13,6 +13,12 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let adb = Adb::locate(None).ok_or("Android adb isn't installed or wasn't found.")?;
+    if std::env::args().any(|arg| arg == "--setup-wireless") {
+        let setup = set_up_wireless(&adb)?;
+        let addresses = if setup.addresses.is_empty() { "the current Wi-Fi network".to_owned() } else { setup.addresses.join(", ") };
+        println!("SETUP Wireless call audio enabled on port 5555. Phone address: {addresses}. Keep Wireless debugging enabled.");
+        return Ok(());
+    }
     // The phone may already be talking to Kitbridge over Wi-Fi while ADB has
     // not yet opened an ADB transport. Let discovery connect to that address.
     let wifi_address = std::env::var("KITBRIDGE_PHONE_ADDRESS").ok()

@@ -285,6 +285,7 @@ private struct KitbridgeDashboard: View {
     let onClearRecents: () -> Void
     let onCallRecent: (String) -> Void
     let onTogglePhoneMic: () -> Void
+    let onSetupWirelessCallAudio: () -> Void
     @State private var query = ""
     @State private var section: AppSection = .calls
     @State private var timeNow = Date()
@@ -667,6 +668,16 @@ private struct KitbridgeDashboard: View {
             }.buttonStyle(KitbridgeActionStyle(tint: model.mutePhoneMicForMacAudio ? .orange : .gray))
             Text("Choose Kitbridge / Mac to use this Mac’s microphone and speakers, or switch call audio back to the phone earpiece or speaker while the call is active.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Wi-Fi call audio").font(.headline).foregroundStyle(.secondary)
+            Button(action: onSetupWirelessCallAudio) {
+                Label("Set up Wi-Fi fallback using USB", systemImage: "wifi")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(KitbridgeActionStyle(tint: .mint))
+            Text("Connect the phone by USB and allow USB debugging once. This enables a direct ADB fallback when a Wi-Fi network hides wireless-debugging discovery. The phone and Mac still need to reach each other on that network.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !model.callAudioSetupStatus.isEmpty {
+                Text(model.callAudioSetupStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
             Text("Device").font(.headline).foregroundStyle(.secondary)
             HStack { Label("\(model.phone.ifEmpty("Phone"))", systemImage: "iphone"); Spacer(); Text(model.connected ? "Connected" : "Offline").foregroundStyle(model.connected ? .mint : .secondary) }
                 .padding(14).background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
@@ -858,6 +869,7 @@ private final class DashboardModel: ObservableObject {
     @Published var macMicMuted = false
     @Published var clipboardEnabled = true
     @Published var mutePhoneMicForMacAudio = true
+    @Published var callAudioSetupStatus = ""
     @Published var notifications: [KitbridgeNotification] = []
     @Published var recentCalls: [RecentCallEntry] = []
     @Published var phoneCameraActive = false
@@ -1218,7 +1230,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             onClearNotifications: { [weak self] in self?.clearNotifications() },
             onClearRecents: { [weak self] in self?.clearRecents() },
             onCallRecent: { [weak self] number in self?.placeNumberFromPad(number) },
-            onTogglePhoneMic: { [weak self] in self?.toggleMutePhoneMic() }
+            onTogglePhoneMic: { [weak self] in self?.toggleMutePhoneMic() },
+            onSetupWirelessCallAudio: { [weak self] in self?.setupWirelessCallAudio() }
         ))
         window.center(); mainWindow = window
         NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
@@ -1834,6 +1847,35 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         send(["t": "call_audio_route", "route": route])
         call.audioStatus = route == "speaker" ? "Phone audio · speaker" : "Phone audio · earpiece"
         refresh()
+    }
+
+    func setupWirelessCallAudio() {
+        guard let executable = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("KitbridgeAudio"),
+              FileManager.default.isExecutableFile(atPath: executable.path) else {
+            dashboard.callAudioSetupStatus = "Audio helper missing; rebuild Kitbridge."
+            return
+        }
+        dashboard.callAudioSetupStatus = "Setting up wireless call audio… Connect the phone by USB if it isn’t already."
+        let process = Process(), output = Pipe()
+        process.executableURL = executable
+        process.arguments = ["--setup-wireless"]
+        process.environment = ProcessInfo.processInfo.environment.merging(["ADB_MDNS": "1"]) { _, new in new }
+        process.standardOutput = output
+        process.standardError = output
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result: String
+            do {
+                try process.run()
+                process.waitUntilExit()
+                let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                var message = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "SETUP ", with: "")
+                if process.terminationStatus != 0 && message.isEmpty { message = "USB debugging setup failed. Connect the phone by USB and allow this Mac in the debugging prompt." }
+                result = message
+            } catch {
+                result = "Couldn't start wireless setup: \(error.localizedDescription)"
+            }
+            DispatchQueue.main.async { self?.dashboard.callAudioSetupStatus = result }
+        }
     }
 
     func startCallAudio() {

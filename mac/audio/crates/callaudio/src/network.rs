@@ -237,8 +237,19 @@ fn tailscale(adb: &Adb, devices: &[AdbDevice]) -> Result<Target, String> {
 }
 
 fn automatic(adb: &Adb, devices: &[AdbDevice], prefs: &ConnectionPrefs) -> Result<Target, String> {
-    if let Ok(target) = usb(devices) {
+    let mut devices = devices.to_vec();
+    if let Ok(target) = usb(&devices) {
         return Ok(target);
+    }
+    // ADB keeps the last Wi-Fi transport in its server after a network change.
+    // Clear an offline transport before looking up the phone on its new subnet.
+    if !devices.iter().any(|device| !device.usb && device.is_ready())
+        && devices.iter().any(|device| !device.usb && device.state == "offline")
+    {
+        match adb.restart_server().and_then(|_| adb.devices()) {
+            Ok(refreshed) => devices = refreshed,
+            Err(error) => log::warn!("logName=staleAdbRecoveryFailed, error={error}"),
+        }
     }
     let router = wifi_router();
     if let Some(device) = devices.iter().find(|d| !d.usb && d.is_ready()) {
@@ -263,16 +274,21 @@ fn automatic(adb: &Adb, devices: &[AdbDevice], prefs: &ConnectionPrefs) -> Resul
         ),
         Err(reason) => log::debug!("logName=tailscaleSkipped, reason={reason:?}"),
     }
+    let mut last_error = None;
     for (address, via) in candidates {
         if answers(&address) {
-            if let Ok(target) = reach(adb, devices, &address, via) {
-                return Ok(target);
+            match reach(adb, &devices, &address, via) {
+                Ok(target) => return Ok(target),
+                Err(error) => last_error = Some(error),
             }
         }
     }
-    Err("Couldn't find the phone over Wi-Fi. Enable and pair Wireless debugging in Android Settings, \
-         or connect it to this Mac with USB."
-        .to_owned())
+    Err(last_error.unwrap_or_else(|| {
+        "Couldn't find the phone over Wi-Fi. Enable and pair Wireless debugging on the phone, \
+         or connect it to this Mac with USB. Some Wi-Fi networks block device discovery; use \
+         the USB setup in Kitbridge Settings to enable a direct wireless fallback."
+            .to_owned()
+    }))
 }
 
 /// Connects adb to `address` (or reuses a live connection) and waits for the
