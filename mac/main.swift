@@ -826,7 +826,7 @@ private struct AudioWaveform: View {
 
     var body: some View {
         let signal = min(1, max(0, level * 7))
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
             Canvas(opaque: false, colorMode: .linear) { context, size in
                 guard size.width > 1, size.height > 1 else { return }
                 let time = CGFloat(timeline.date.timeIntervalSinceReferenceDate)

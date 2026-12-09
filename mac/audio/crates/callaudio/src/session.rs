@@ -297,7 +297,7 @@ fn run(
                         break Err(error);
                     }
                 }
-                if last_level_event.elapsed() >= Duration::from_millis(50) {
+                if last_level_event.elapsed() >= Duration::from_millis(20) {
                     events(SessionEvent::Level {
                         microphone: microphone_level,
                         caller: caller_level,
@@ -307,7 +307,7 @@ fn run(
             }
             Ok(Input::CallerLevel(level)) => {
                 caller_level = level;
-                if last_level_event.elapsed() >= Duration::from_millis(50) {
+                if last_level_event.elapsed() >= Duration::from_millis(20) {
                     events(SessionEvent::Level {
                         microphone: microphone_level,
                         caller: caller_level,
