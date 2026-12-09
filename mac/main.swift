@@ -804,29 +804,100 @@ private struct KitbridgeDashboard: View {
 
 private struct AudioWaveform: View {
     let level: CGFloat
-    private let barShape: [CGFloat] = [0.26,0.42,0.63,0.37,0.79,0.95,0.54,0.72,0.46,0.86,0.62,1,0.48,0.76,0.40,0.68,0.90,0.51,0.73,0.32,0.58,0.83,0.44,0.69,0.50,0.97,0.61,0.78,0.38,0.64]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Ribbon {
+        let color: Color
+        let opacity: Double
+        let frequency: CGFloat
+        let speed: CGFloat
+        let phase: CGFloat
+        let width: CGFloat
+    }
+
+    private let ribbons: [Ribbon] = [
+        Ribbon(color: Color(red: 0.24, green: 0.59, blue: 1.0), opacity: 0.88, frequency: 1.65, speed: 1.35, phase: 0, width: 1.05),
+        Ribbon(color: Color(red: 0.67, green: 0.40, blue: 1.0), opacity: 0.72, frequency: 2.25, speed: -1.1, phase: 1.8, width: 0.95),
+        Ribbon(color: Color(red: 0.20, green: 0.91, blue: 0.78), opacity: 0.70, frequency: 2.9, speed: 1.55, phase: 3.6, width: 0.82),
+        Ribbon(color: Color(red: 1.0, green: 0.43, blue: 0.73), opacity: 0.56, frequency: 3.55, speed: -1.85, phase: 5.0, width: 0.72)
+    ]
+
     var body: some View {
         let signal = min(1, max(0, level * 7))
-        // Audio level packets arrive every ~50 ms. Keep the visual cadence close to
-        // that stream so the call indicator follows speech instead of trailing it.
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: signal <= 0.008)) { timeline in
-            GeometryReader { geometry in
-                let phase = timeline.date.timeIntervalSinceReferenceDate
-                let spacing = max(1, geometry.size.width / 90)
-                let barWidth = max(1, (geometry.size.width - spacing * CGFloat(barShape.count - 1)) / CGFloat(barShape.count))
-                HStack(spacing: spacing) {
-                    ForEach(barShape.indices, id: \.self) { i in
-                        let drift = 0.16 + 0.84 * abs(sin(Double(i) * 0.72 + phase * 8.0))
-                        let height = CGFloat(drift) * barShape[i]
-                        Capsule().fill(Color.mint.opacity(signal > 0.025 ? 0.98 : 0.32))
-                            .frame(width: barWidth,
-                                   height: max(2, geometry.size.height * (0.06 + 0.94 * signal * height)))
-                            .shadow(color: Color.mint.opacity(signal > 0.025 ? 0.28 : 0), radius: 3)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+            Canvas(opaque: false, colorMode: .linear) { context, size in
+                guard size.width > 1, size.height > 1 else { return }
+                let time = CGFloat(timeline.date.timeIntervalSinceReferenceDate)
+                let mid = size.height / 2
+                let amplitude = size.height * (0.035 + signal * 0.39)
+                let coreWidth = max(0.7, size.height / 29)
+                let sampleCount = min(100, max(32, Int(size.width * 0.45)))
+
+                // Faint center bloom makes the overlapping ribbons read as one liquid glass wave.
+                let glowRect = CGRect(x: size.width * 0.18, y: mid - size.height * 0.22,
+                                      width: size.width * 0.64, height: size.height * 0.44)
+                context.addFilter(.blur(radius: max(2, size.height * 0.10)))
+                context.fill(Path(ellipseIn: glowRect), with: .color(Color.cyan.opacity(0.08 + Double(signal) * 0.15)))
+                context.addFilter(.blur(radius: 0))
+
+                for ribbon in ribbons {
+                    var upper = Path()
+                    var lower = Path()
+                    for index in 0...sampleCount {
+                        let x = size.width * CGFloat(index) / CGFloat(sampleCount)
+                        let normalized = x / size.width * 2 - 1
+                        let envelope = pow(max(CGFloat.zero, cos(normalized * CGFloat.pi / 2)), CGFloat(1.55))
+                        let localAmplitude = amplitude * envelope * ribbon.opacity
+                        let primary = sin(normalized * ribbon.frequency * CGFloat.pi + time * ribbon.speed + ribbon.phase)
+                        let detail = sin(normalized * 2.4 * CGFloat.pi - time * 0.8 + ribbon.phase) * 0.28
+                        let secondary = sin(normalized * ribbon.frequency * 0.82 * CGFloat.pi - time * ribbon.speed * 0.72 + ribbon.phase + 1.3)
+                        let topY = mid - (primary * (0.76 + detail) * localAmplitude)
+                        let bottomY = mid + secondary * localAmplitude * 0.66
+                        if index == 0 {
+                            upper.move(to: CGPoint(x: x, y: topY))
+                            lower.move(to: CGPoint(x: x, y: bottomY))
+                        } else {
+                            upper.addLine(to: CGPoint(x: x, y: topY))
+                            lower.addLine(to: CGPoint(x: x, y: bottomY))
+                        }
                     }
+
+                    var body = upper
+                    for index in stride(from: sampleCount, through: 0, by: -1) {
+                        let x = size.width * CGFloat(index) / CGFloat(sampleCount)
+                        let normalized = x / size.width * 2 - 1
+                        let envelope = pow(max(CGFloat.zero, cos(normalized * CGFloat.pi / 2)), CGFloat(1.55))
+                        let localAmplitude = amplitude * envelope * ribbon.opacity
+                        let secondary = sin(normalized * ribbon.frequency * 0.82 * CGFloat.pi - time * ribbon.speed * 0.72 + ribbon.phase + 1.3)
+                        body.addLine(to: CGPoint(x: x, y: mid + secondary * localAmplitude * 0.66))
+                    }
+                    body.closeSubpath()
+                    context.fill(body, with: .linearGradient(
+                        Gradient(colors: [ribbon.color.opacity(0.025), ribbon.color.opacity(0.19 + Double(signal) * 0.12), ribbon.color.opacity(0.025)]),
+                        startPoint: CGPoint(x: 0, y: mid), endPoint: CGPoint(x: size.width, y: mid)))
+
+                    context.addFilter(.shadow(color: ribbon.color.opacity(0.26 + Double(signal) * 0.24), radius: max(1, size.height * 0.07)))
+                    context.stroke(upper, with: .color(ribbon.color.opacity(0.74)), lineWidth: coreWidth * ribbon.width)
+                    context.stroke(lower, with: .color(ribbon.color.opacity(0.48)), lineWidth: coreWidth * ribbon.width * 0.72)
+                    context.addFilter(.blur(radius: 0))
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // A narrow white highlight gives the layered colors a glass-like center.
+                var core = Path()
+                for index in 0...sampleCount {
+                    let x = size.width * CGFloat(index) / CGFloat(sampleCount)
+                    let normalized = x / size.width * 2 - 1
+                    let envelope = pow(max(CGFloat.zero, cos(normalized * CGFloat.pi / 2)), CGFloat(1.7))
+                    let ripple = sin(normalized * 2.1 * CGFloat.pi + time * 0.8) * amplitude * envelope * 0.12
+                    let point = CGPoint(x: x, y: mid + ripple)
+                    if index == 0 { core.move(to: point) } else { core.addLine(to: point) }
+                }
+                context.addFilter(.shadow(color: .white.opacity(0.55), radius: max(1, size.height * 0.09)))
+                context.stroke(core, with: .color(.white.opacity(0.70 + Double(signal) * 0.20)), lineWidth: max(0.7, coreWidth * 0.65))
+                context.addFilter(.blur(radius: 0))
             }
         }
+        .drawingGroup(opaque: false, colorMode: .linear)
         .accessibilityLabel("Live call audio level")
     }
 }
