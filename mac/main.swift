@@ -947,7 +947,7 @@ private struct CallView: View {
         // views otherwise occupy the whole card and can swallow borderless-window drags.
         // NSWindow performs the drag natively, so movement stays on AppKit's event loop.
         .overlay(alignment: .leading) {
-            CallPanelDragHandle().frame(width: 224).frame(maxHeight: .infinity)
+            CallPanelDragHandle().frame(width: 252).frame(maxHeight: .infinity)
         }
         .onReceive(tick) { now = $0 }
         .onAppear { pulse = true }
@@ -2365,9 +2365,6 @@ private struct CallPanelDragHandle: NSViewRepresentable {
 /// Native drag handling over the non-interactive caller identity area. The answer,
 /// decline, mute and hang-up buttons sit outside this view and keep normal clicks.
 private final class CallPanelDragView: NSView {
-    private var initialPointer: NSPoint?
-    private var initialWindowOrigin: NSPoint?
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         toolTip = "Drag the caller photo or name to move this panel"
@@ -2378,23 +2375,15 @@ private final class CallPanelDragView: NSView {
         toolTip = "Drag the caller photo or name to move this panel"
     }
 
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
     override func mouseDown(with event: NSEvent) {
-        initialPointer = NSEvent.mouseLocation
-        initialWindowOrigin = window?.frame.origin
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let window, let initialPointer, let initialWindowOrigin else { return }
-        let pointer = NSEvent.mouseLocation
-        // Move directly from AppKit's coalesced drag events. No SwiftUI state updates,
-        // animations or layout work run during the drag, so the panel follows the mouse.
-        window.setFrameOrigin(NSPoint(x: initialWindowOrigin.x + pointer.x - initialPointer.x,
-                                      y: initialWindowOrigin.y + pointer.y - initialPointer.y))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        initialPointer = nil
-        initialWindowOrigin = nil
+        // Let AppKit own the drag loop so the panel follows native pointer events
+        // smoothly without SwiftUI layout work. This view only covers the identity
+        // area; buttons remain ordinary controls.
+        window?.performDrag(with: event)
     }
 }
 

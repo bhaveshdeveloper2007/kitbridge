@@ -283,8 +283,8 @@ fn connect(port: u16) -> Result<TcpStream, String> {
 /// The Mac's speaker and microphone while a call is live.
 struct LiveAudio {
     _speaker: OpenStream,
-    _microphone: OpenStream,
-    to_link: Resampler,
+    _microphone: Option<OpenStream>,
+    to_link: Option<Resampler>,
     pending: Vec<f32>,
     buffer: Arc<Mutex<PlayoutBuffer>>,
     rate: Arc<AtomicU32>,
@@ -312,7 +312,17 @@ impl LiveAudio {
                 }
             },
             move |error| mic_events(SessionEvent::Warning { message: format!("Microphone problem: {error}") }),
-        )?;
+        );
+        let microphone = match microphone {
+            Ok(microphone) => Some(microphone),
+            Err(error) => {
+                // Keep caller audio playing even when the Mac mic is denied or busy.
+                events(SessionEvent::Warning {
+                    message: format!("Mac microphone unavailable; caller audio will still play: {error}"),
+                });
+                None
+            }
+        };
         let per_ms = speaker.rate as usize / 1000;
         {
             let mut buffer = playback.buffer.lock().map_err(|_| "The playback buffer broke.".to_owned())?;
@@ -321,7 +331,7 @@ impl LiveAudio {
         }
         playback.rate.store(speaker.rate, Ordering::SeqCst);
         Ok(Self {
-            to_link: Resampler::new(microphone.rate, protocol::SAMPLE_RATE),
+            to_link: microphone.as_ref().map(|mic| Resampler::new(mic.rate, protocol::SAMPLE_RATE)),
             _speaker: speaker,
             _microphone: microphone,
             pending: Vec::new(),
@@ -334,8 +344,10 @@ impl LiveAudio {
         if muted {
             self.pending.clear();
             self.pending.resize(protocol::FRAME_SAMPLES, 0.0);
+        } else if let Some(resampler) = &mut self.to_link {
+            resampler.process(chunk, &mut self.pending);
         } else {
-            self.to_link.process(chunk, &mut self.pending);
+            return Ok(());
         }
         while self.pending.len() >= protocol::FRAME_SAMPLES {
             let pcm = protocol::f32_to_pcm16(&self.pending[..protocol::FRAME_SAMPLES]);
