@@ -64,7 +64,8 @@ impl Via {
     pub fn buffer_ms(self) -> u32 {
         match self {
             Self::Usb => 40,
-            Self::Wifi | Self::Hotspot | Self::Address => 80,
+            Self::Wifi => 40,
+            Self::Hotspot | Self::Address => 80,
             Self::Tailscale => 120,
         }
     }
@@ -559,7 +560,7 @@ mod tests {
     #[test]
     fn buffers_more_on_slower_links() {
         assert_eq!(Via::Usb.buffer_ms(), 40);
-        assert_eq!(Via::Wifi.buffer_ms(), 80);
+        assert_eq!(Via::Wifi.buffer_ms(), 40);
         assert_eq!(Via::Hotspot.buffer_ms(), 80);
         assert_eq!(Via::Tailscale.buffer_ms(), 120);
     }
