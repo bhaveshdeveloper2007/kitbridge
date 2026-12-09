@@ -1062,6 +1062,10 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     private var audioRetryCount = 0
     private var audioRetryWorkItem: DispatchWorkItem?
     private var phoneADBAddress: String?
+    /// Only these calls may route voice to the Mac: the user accepted on the Mac,
+    /// started the call from the Mac, or explicitly chose Mac audio mid-call.
+    private var macAudioCallID: String?
+    private var macAnswerRequestID: String?
     private let cameraDecodeLock = NSLock()
     private var cameraDecodeInFlight = false
     private let cameraDecodeQueue = DispatchQueue(label: "kitbridge.phone-camera.decode", qos: .userInteractive)
@@ -1603,7 +1607,11 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             if id == call.id || call.app == "Phone" { closeCall() }
             return
         }
-        let dialedNumber = call.id == macOutgoingCallID ? call.dialedNumber : ""
+        let previousID = call.id
+        let dialedNumber = previousID == macOutgoingCallID ? call.dialedNumber : ""
+        if previousID == macOutgoingCallID, macAudioCallID == macOutgoingCallID {
+            macAudioCallID = id
+        }
         if call.id != id { call.pending = ""; call.audioLevel = 0 }
         call.id = id; call.state = state
         call.dialedNumber = dialedNumber
@@ -1633,19 +1641,17 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         } else { call.since = nil }
         log("call \(state) from \(call.app); shape \((j["shape"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? "-")")
         if call.state == "ringing" { startRing() } else { stopRing() }
-        if callAudioRoute == "mac" && ["ringing", "dialing"].contains(call.state) && audioProcess == nil {
-            // Bring up ADB and the phone-side audio bridge before the call is answered or connects.
-            // Starting only after `active` can miss the first part of the call while app_process boots.
-            send(["t": "call_audio_route", "route": "mac"])
-            startCallAudio()
-        }
-        if call.state == "active" {
+        if call.state == "active", macAudioCallID == id, callAudioRoute == "mac" {
             if audioProcess == nil {
                 audioRetryCount = 0
                 audioRetryWorkItem?.cancel()
                 startCallAudio()
             }
             send(["t": "call_audio_route", "route": callAudioRoute])
+        } else if call.state == "active", macAudioCallID != id {
+            call.audioLive = false
+            call.audioLevel = 0
+            call.audioStatus = "Call audio stays on your phone"
         }
         presentCallPanel()
     }
@@ -1696,6 +1702,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             toggleCallRecording()
             return
         }
+        if a == "answer" { macAnswerRequestID = call.id }
         stopRing()
         if a.hasPrefix("dtmf:") {
             let digit = String(a.dropFirst(5))
@@ -1818,6 +1825,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
 
     func closeCall() {
         stopRing()
+        macAudioCallID = nil
+        macAnswerRequestID = nil
         audioRetryWorkItem?.cancel()
         audioRetryWorkItem = nil
         audioRetryCount = 0
@@ -1843,6 +1852,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
 
     func setCallAudioRoute(_ route: String) {
         guard ["mac", "earpiece", "speaker"].contains(route) else { return }
+        if route == "mac", call.state == "active" { macAudioCallID = call.id }
+        else if route != "mac" { macAudioCallID = nil }
         UserDefaults.standard.set(route, forKey: "callAudioRoute")
         UserDefaults.standard.set(route == "mac", forKey: "macCallAudio")
         dashboard.audioRoute = route
@@ -2060,6 +2071,8 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     }
 
     func placeCall(_ n: String) {
+        macAudioCallID = callAudioRoute == "mac" ? macOutgoingCallID : nil
+        macAnswerRequestID = nil
         call.id = macOutgoingCallID; call.dialedNumber = n; call.callerNumber = n; call.name = phoneContactName(for: n) ?? macContactName(for: n) ?? n; call.app = "Phone"
         call.state = "dialing"; call.can = []; call.photo = phoneContactPhoto(for: n); call.since = nil; call.audioLive = false; call.pending = ""
         recordRecentCall(number: n, direction: "outgoing")
@@ -2225,16 +2238,23 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         case "history":
             if j["kind"] as? String == "calls" { receiveRecentCalls(j["items"], source: j["source"] as? String) }
         case "callacted":
-            if (j["id"] as? String) == call.id {
-                let action = j["act"] as? String ?? ""
-                if j["ok"] as? Bool == true, action == "answer", call.state == "ringing" {
-                    // Hide Accept/Decline as soon as Android acknowledges the answer request.
-                    // The authoritative Telecom active event follows asynchronously.
-                    call.state = "active"
-                    call.can = ["hangup"]
-                    call.pending = "Answering on your phone…"
-                    call.since = Date()
+            let id = j["id"] as? String ?? ""
+            let action = j["act"] as? String ?? ""
+            let ok = j["ok"] as? Bool == true
+            if action == "answer", macAnswerRequestID == id {
+                macAnswerRequestID = nil
+                if ok {
+                    // Don't route audio while ringing. Arm Mac audio only after Android
+                    // acknowledges that this Mac's Answer action was accepted.
+                    if call.state == "ringing" {
+                        call.state = "active"
+                        call.can = ["hangup"]
+                        call.pending = "Answering on your phone…"
+                        call.since = Date()
+                    }
                     stopRing()
+                    macAudioCallID = call.id
+                    setCallAudioRoute("mac")
                     let answeredCallID = call.id
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
                         guard let self, self.call.id == answeredCallID,
@@ -2242,9 +2262,12 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                         self.call.pending = ""
                         self.refresh()
                     }
-                } else if j["ok"] as? Bool != true {
+                } else if call.id == id {
                     call.pending = "Couldn't reach the phone's call buttons"
+                    refresh()
                 }
+            } else if id == call.id {
+                if !ok { call.pending = "Couldn't reach the phone's call buttons" }
                 refresh()
             }
         case "call_audio_route":
