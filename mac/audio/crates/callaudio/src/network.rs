@@ -129,7 +129,8 @@ pub fn set_up_wireless(adb: &Adb) -> Result<WirelessSetup, String> {
         .into_iter()
         .map(|ip| format!("{ip}:{ADB_PORT}"))
         .collect();
-    adb.tcpip(&target.serial, ADB_PORT).map_err(|error| error.to_string())?;
+    adb.tcpip(&target.serial, ADB_PORT)
+        .map_err(|error| error.to_string())?;
     Ok(WirelessSetup { addresses })
 }
 
@@ -166,16 +167,21 @@ pub fn tailscale_android_peers() -> Result<Vec<TailscalePeer>, String> {
 
 fn usb(devices: &[AdbDevice]) -> Result<Target, String> {
     if let Some(device) = devices.iter().find(|d| d.usb && d.is_ready()) {
-        return Ok(Target { serial: device.serial.clone(), via: Via::Usb });
+        return Ok(Target {
+            serial: device.serial.clone(),
+            via: Via::Usb,
+        });
     }
     if devices.iter().any(|d| d.usb && d.state == "unauthorized") {
         return Err("The phone is plugged in but hasn't allowed this Mac. \
                     Unlock it and tap Allow on the USB debugging prompt."
             .to_owned());
     }
-    Err("No phone on USB. Plug it in with a cable and turn on USB debugging \
+    Err(
+        "No phone on USB. Plug it in with a cable and turn on USB debugging \
          (Settings › Developer options)."
-        .to_owned())
+            .to_owned(),
+    )
 }
 
 fn wifi(adb: &Adb, devices: &[AdbDevice], saved: Option<&str>) -> Result<Target, String> {
@@ -214,7 +220,10 @@ fn connected_wifi(devices: &[AdbDevice]) -> Option<Target> {
     devices
         .iter()
         .find(|device| !device.usb && device.is_ready())
-        .map(|device| Target { serial: device.serial.clone(), via: Via::Wifi })
+        .map(|device| Target {
+            serial: device.serial.clone(),
+            via: Via::Wifi,
+        })
 }
 
 fn hotspot(adb: &Adb, devices: &[AdbDevice]) -> Result<Target, String> {
@@ -235,13 +244,20 @@ fn hotspot(adb: &Adb, devices: &[AdbDevice]) -> Result<Target, String> {
 fn tailscale(adb: &Adb, devices: &[AdbDevice]) -> Result<Target, String> {
     let peers = tailscale_android_peers()?;
     if peers.is_empty() {
-        return Err("No Android phone is online in Tailscale. Open Tailscale on the phone \
+        return Err(
+            "No Android phone is online in Tailscale. Open Tailscale on the phone \
                     and sign in with the same account."
-            .to_owned());
+                .to_owned(),
+        );
     }
     let mut last_error = String::new();
     for peer in peers {
-        match reach(adb, devices, &format!("{}:{ADB_PORT}", peer.address), Via::Tailscale) {
+        match reach(
+            adb,
+            devices,
+            &format!("{}:{ADB_PORT}", peer.address),
+            Via::Tailscale,
+        ) {
             Ok(target) => return Ok(target),
             Err(error) => last_error = error,
         }
@@ -257,8 +273,12 @@ fn automatic(adb: &Adb, devices: &[AdbDevice], prefs: &ConnectionPrefs) -> Resul
     };
     // ADB keeps the last Wi-Fi transport in its server after a network change.
     // Clear an offline transport before looking up the phone on its new subnet.
-    if !devices.iter().any(|device| !device.usb && device.is_ready())
-        && devices.iter().any(|device| !device.usb && device.state == "offline")
+    if !devices
+        .iter()
+        .any(|device| !device.usb && device.is_ready())
+        && devices
+            .iter()
+            .any(|device| !device.usb && device.state == "offline")
     {
         match adb.restart_server().and_then(|_| adb.devices()) {
             Ok(refreshed) => devices = refreshed,
@@ -268,7 +288,10 @@ fn automatic(adb: &Adb, devices: &[AdbDevice], prefs: &ConnectionPrefs) -> Resul
     let router = wifi_router();
     if let Some(device) = devices.iter().find(|d| !d.usb && d.is_ready()) {
         let via = classify(&device.serial, router.as_deref());
-        return Ok(Target { serial: device.serial.clone(), via });
+        return Ok(Target {
+            serial: device.serial.clone(),
+            via,
+        });
     }
     let mut candidates: Vec<(String, Via)> = Vec::new();
     if let Some(saved) = &prefs.wifi_address {
@@ -303,7 +326,10 @@ fn automatic(adb: &Adb, devices: &[AdbDevice], prefs: &ConnectionPrefs) -> Resul
 /// Connects adb to `address` (or reuses a live connection) and waits for the
 /// phone to accept this Mac.
 fn reach(adb: &Adb, devices: &[AdbDevice], address: &str, via: Via) -> Result<Target, String> {
-    let target = || Target { serial: address.to_owned(), via };
+    let target = || Target {
+        serial: address.to_owned(),
+        via,
+    };
     if devices.iter().any(|d| d.serial == address && d.is_ready()) {
         return Ok(target());
     }
@@ -335,7 +361,9 @@ fn reach(adb: &Adb, devices: &[AdbDevice], address: &str, via: Via) -> Result<Ta
                 return Err(ConnectFailure::Unauthorized.explain(address))
             }
             Some(other) if Instant::now() >= deadline => {
-                return Err(format!("{address} is {other}. Unlock the phone and try again."))
+                return Err(format!(
+                    "{address} is {other}. Unlock the phone and try again."
+                ))
             }
             None => return Err(format!("adb lost the connection to {address}.")),
             Some(_) => thread::sleep(Duration::from_millis(250)),
@@ -382,7 +410,9 @@ pub fn normalize_address(typed: &str) -> Result<String, String> {
     };
     let valid_host = !host.is_empty()
         && host.len() <= 253
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     if !valid_host {
         return Err(format!("“{typed}” isn't an IP address or host name."));
     }
@@ -418,8 +448,8 @@ pub fn parse_wifi_interface(ports: &str) -> Option<String> {
 }
 
 pub fn parse_tailscale_status(json: &str) -> Result<Vec<TailscalePeer>, String> {
-    let status: serde_json::Value =
-        serde_json::from_str(json).map_err(|error| format!("Unreadable Tailscale status: {error}"))?;
+    let status: serde_json::Value = serde_json::from_str(json)
+        .map_err(|error| format!("Unreadable Tailscale status: {error}"))?;
     let Some(peers) = status.get("Peer").and_then(|peers| peers.as_object()) else {
         return Ok(Vec::new());
     };
@@ -435,7 +465,11 @@ pub fn parse_tailscale_status(json: &str) -> Result<Vec<TailscalePeer>, String> 
                 .filter_map(|ip| ip.as_str())
                 .find(|ip| ip.parse::<Ipv4Addr>().is_ok())?
                 .to_owned();
-            let name = peer.get("HostName").and_then(|n| n.as_str()).unwrap_or("phone").to_owned();
+            let name = peer
+                .get("HostName")
+                .and_then(|n| n.as_str())
+                .unwrap_or("phone")
+                .to_owned();
             Some(TailscalePeer { name, address })
         })
         .collect())
@@ -447,9 +481,18 @@ mod tests {
 
     #[test]
     fn normalizes_typed_addresses() {
-        assert_eq!(normalize_address(" 192.168.1.20 ").as_deref(), Ok("192.168.1.20:5555"));
-        assert_eq!(normalize_address("100.101.102.103:5555").as_deref(), Ok("100.101.102.103:5555"));
-        assert_eq!(normalize_address("pixel.lan:6000").as_deref(), Ok("pixel.lan:6000"));
+        assert_eq!(
+            normalize_address(" 192.168.1.20 ").as_deref(),
+            Ok("192.168.1.20:5555")
+        );
+        assert_eq!(
+            normalize_address("100.101.102.103:5555").as_deref(),
+            Ok("100.101.102.103:5555")
+        );
+        assert_eq!(
+            normalize_address("pixel.lan:6000").as_deref(),
+            Ok("pixel.lan:6000")
+        );
         assert!(normalize_address("").is_err());
         assert!(normalize_address("10.0.0.2:0").is_err());
         assert!(normalize_address("10.0.0.2:http").is_err());
@@ -462,7 +505,10 @@ mod tests {
             31: rmnet_data6@rmnet_ipa0: <UP>\n    inet 192.0.0.2/27 scope global rmnet_data6\n\
             40: wlan2: <BROADCAST>\n    inet 10.20.30.1/24 brd 10.20.30.255 scope global wlan2\n\
             38: wlan0: <BROADCAST>\n    inet 192.168.1.20/24 brd 192.168.1.255 scope global dynamic wlan0\n";
-        assert_eq!(parse_phone_addresses(output), vec!["192.168.1.20", "10.20.30.1"]);
+        assert_eq!(
+            parse_phone_addresses(output),
+            vec!["192.168.1.20", "10.20.30.1"]
+        );
     }
 
     #[test]
@@ -470,7 +516,10 @@ mod tests {
         let ports = "Hardware Port: USB 10/100/1000 LAN\nDevice: en7\nEthernet Address: 00:11\n\n\
                      Hardware Port: Wi-Fi\nDevice: en0\nEthernet Address: 00:22\n";
         assert_eq!(parse_wifi_interface(ports).as_deref(), Some("en0"));
-        assert_eq!(parse_wifi_interface("Hardware Port: Ethernet\nDevice: en1\n"), None);
+        assert_eq!(
+            parse_wifi_interface("Hardware Port: Ethernet\nDevice: en1\n"),
+            None
+        );
     }
 
     #[test]
@@ -481,7 +530,13 @@ mod tests {
             "c": {"HostName": "laptop", "OS": "linux", "Online": true, "TailscaleIPs": ["100.71.0.1"]}
         }}"#;
         let peers = parse_tailscale_status(json).unwrap();
-        assert_eq!(peers, vec![TailscalePeer { name: "pixel-9".into(), address: "100.101.102.103".into() }]);
+        assert_eq!(
+            peers,
+            vec![TailscalePeer {
+                name: "pixel-9".into(),
+                address: "100.101.102.103".into()
+            }]
+        );
         assert!(parse_tailscale_status("{}").unwrap().is_empty());
         assert!(parse_tailscale_status("not json").is_err());
     }
@@ -489,8 +544,14 @@ mod tests {
     #[test]
     fn classifies_network_serials() {
         assert_eq!(classify("100.101.102.103:5555", None), Via::Tailscale);
-        assert_eq!(classify("10.20.30.1:5555", Some("10.20.30.1")), Via::Hotspot);
-        assert_eq!(classify("192.168.1.20:5555", Some("192.168.1.1")), Via::Wifi);
+        assert_eq!(
+            classify("10.20.30.1:5555", Some("10.20.30.1")),
+            Via::Hotspot
+        );
+        assert_eq!(
+            classify("192.168.1.20:5555", Some("192.168.1.1")),
+            Via::Wifi
+        );
     }
 
     #[test]
@@ -511,8 +572,19 @@ mod tests {
         };
         assert!(usb(&[]).unwrap_err().contains("No phone on USB"));
         assert!(usb(&[unauthorized]).unwrap_err().contains("Allow"));
-        let ready = AdbDevice { serial: "10BF".into(), state: "device".into(), model: None, usb: true };
-        assert_eq!(usb(&[ready]).unwrap(), Target { serial: "10BF".into(), via: Via::Usb });
+        let ready = AdbDevice {
+            serial: "10BF".into(),
+            state: "device".into(),
+            model: None,
+            usb: true,
+        };
+        assert_eq!(
+            usb(&[ready]).unwrap(),
+            Target {
+                serial: "10BF".into(),
+                via: Via::Usb
+            }
+        );
     }
 
     #[test]
@@ -525,7 +597,10 @@ mod tests {
         };
         assert_eq!(
             connected_wifi(&[wireless]).unwrap(),
-            Target { serial: "10.0.0.42:37123".into(), via: Via::Wifi }
+            Target {
+                serial: "10.0.0.42:37123".into(),
+                via: Via::Wifi
+            }
         );
     }
 }

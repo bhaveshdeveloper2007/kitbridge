@@ -32,7 +32,10 @@ pub struct PhoneSupport {
 pub fn check_support(adb: &Adb, serial: &str) -> Result<PhoneSupport, String> {
     install(adb, serial)?;
     let output = adb
-        .shell(serial, &format!("CLASSPATH={REMOTE_JAR} app_process / {MAIN_CLASS} info"))
+        .shell(
+            serial,
+            &format!("CLASSPATH={REMOTE_JAR} app_process / {MAIN_CLASS} info"),
+        )
         .map_err(|error| error.to_string())?;
     parse_info(&output)
 }
@@ -43,29 +46,63 @@ pub(crate) struct HelperProcess {
     serial: String,
     child: Child,
     pub(crate) port: u16,
+    pub(crate) direct: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DirectAudio {
+    pub host: String,
+    pub port: u16,
+    pub key_hex: String,
 }
 
 impl HelperProcess {
-    pub(crate) fn start(adb: &Adb, serial: &str, prebuffer_ms: u32, mute_phone_mic: bool, initial_route: &str) -> Result<Self, String> {
+    pub(crate) fn start(
+        adb: &Adb,
+        serial: &str,
+        prebuffer_ms: u32,
+        mute_phone_mic: bool,
+        initial_route: &str,
+        direct_audio: Option<&DirectAudio>,
+    ) -> Result<Self, String> {
         install(adb, serial)?;
         let socket = socket_name();
-        let mut command =
-            format!("CLASSPATH={REMOTE_JAR} app_process / {MAIN_CLASS} serve {socket} {prebuffer_ms}");
-        command.push_str(if mute_phone_mic { " mute-mic" } else { " no-mute" });
+        let mut command = format!(
+            "CLASSPATH={REMOTE_JAR} app_process / {MAIN_CLASS} serve {socket} {prebuffer_ms}"
+        );
+        command.push_str(if mute_phone_mic {
+            " mute-mic"
+        } else {
+            " no-mute"
+        });
         command.push_str(&format!(" {initial_route}"));
+        if let Some(direct) = direct_audio {
+            command.push_str(&format!(
+                " {} {} {}",
+                direct.host, direct.port, direct.key_hex
+            ));
+        }
         let mut child = adb
             .spawn_shell(serial, &command)
             .map_err(|error| format!("Couldn't start the phone helper: {error}"))?;
         let ready = watch_output(&mut child);
         let outcome = match ready.recv_timeout(READY_TIMEOUT) {
-            Ok(Ok(())) => adb
+            Ok(Ok(direct)) if direct => Ok((0, true)),
+            Ok(Ok(_)) => adb
                 .forward(serial, &socket)
+                .map(|port| (port, false))
                 .map_err(|error| error.to_string()),
             Ok(Err(reason)) => Err(format!("The phone helper failed to start: {reason}")),
             Err(_) => Err("The phone helper didn't start in time.".to_owned()),
         };
         match outcome {
-            Ok(port) => Ok(Self { adb: adb.clone(), serial: serial.to_owned(), child, port }),
+            Ok((port, direct)) => Ok(Self {
+                adb: adb.clone(),
+                serial: serial.to_owned(),
+                child,
+                port,
+                direct,
+            }),
             Err(error) => {
                 stop_child(&mut child);
                 Err(error)
@@ -85,8 +122,13 @@ impl Drop for HelperProcess {
             thread::sleep(Duration::from_millis(50));
         }
         stop_child(&mut self.child);
-        if let Err(error) = self.adb.remove_forward(&self.serial, self.port) {
-            log::warn!("logName=forwardRemoveFailed, port={}, error={error}", self.port);
+        if self.port > 0 {
+            if let Err(error) = self.adb.remove_forward(&self.serial, self.port) {
+                log::warn!(
+                    "logName=forwardRemoveFailed, port={}, error={error}",
+                    self.port
+                );
+            }
         }
     }
 }
@@ -104,7 +146,7 @@ fn stop_child(child: &mut Child) {
 
 /// Forwards the helper's first READY or ERROR line; keeps draining after
 /// that so a chatty helper can't block on a full pipe.
-fn watch_output(child: &mut Child) -> mpsc::Receiver<Result<(), String>> {
+fn watch_output(child: &mut Child) -> mpsc::Receiver<Result<bool, String>> {
     let (sender, receiver) = mpsc::channel();
     if let Some(stdout) = child.stdout.take() {
         thread::spawn(move || {
@@ -113,8 +155,8 @@ fn watch_output(child: &mut Child) -> mpsc::Receiver<Result<(), String>> {
                 let line = line.trim().to_owned();
                 if reported {
                     log::debug!("logName=helperOutput, line={line:?}");
-                } else if line.starts_with("READY") {
-                    reported = sender.send(Ok(())).is_ok();
+                } else if line == "READY_DIRECT" || line == "READY_LOCAL" {
+                    reported = sender.send(Ok(line == "READY_DIRECT")).is_ok();
                 } else if let Some(reason) = line.strip_prefix("ERROR") {
                     reported = sender.send(Err(reason.trim().to_owned())).is_ok();
                 }
@@ -143,9 +185,11 @@ fn install(adb: &Adb, serial: &str) -> Result<(), String> {
 /// The embedded jar written to a temporary file adb can push. The name
 /// carries a hash of the contents, so different builds never share a file.
 fn local_jar() -> Result<PathBuf, String> {
-    let path = std::env::temp_dir().join(format!("phonebridge-helper-{:016x}.jar", fnv1a(HELPER_JAR)));
+    let path =
+        std::env::temp_dir().join(format!("phonebridge-helper-{:016x}.jar", fnv1a(HELPER_JAR)));
     if fs::read(&path).map_or(true, |bytes| bytes != HELPER_JAR) {
-        fs::write(&path, HELPER_JAR).map_err(|error| format!("Couldn't write the phone helper: {error}"))?;
+        fs::write(&path, HELPER_JAR)
+            .map_err(|error| format!("Couldn't write the phone helper: {error}"))?;
     }
     Ok(path)
 }
@@ -170,7 +214,10 @@ fn parse_info(output: &str) -> Result<PhoneSupport, String> {
             .find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))
             .map(str::to_owned)
     };
-    if let Some(error) = output.lines().find_map(|line| line.trim().strip_prefix("ERROR")) {
+    if let Some(error) = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("ERROR"))
+    {
         return Err(format!("The phone helper failed: {}", error.trim()));
     }
     let model = value("model").ok_or("The phone helper gave no answer.")?;
@@ -188,14 +235,21 @@ mod tests {
 
     #[test]
     fn parses_phone_support() {
-        let output = "model=Google Pixel 9\nandroid=16\nsdk=36\ntelephony_tx=true\ninterceptable=true\n";
+        let output =
+            "model=Google Pixel 9\nandroid=16\nsdk=36\ntelephony_tx=true\ninterceptable=true\n";
         assert_eq!(
             parse_info(output),
-            Ok(PhoneSupport { model: "Google Pixel 9".into(), android: "16".into(), call_audio: true })
+            Ok(PhoneSupport {
+                model: "Google Pixel 9".into(),
+                android: "16".into(),
+                call_audio: true
+            })
         );
         let older = "model=Pixel 4\nandroid=12\nsdk=31\ntelephony_tx=true\ninterceptable=false\n";
         assert!(!parse_info(older).unwrap().call_audio);
-        assert!(parse_info("ERROR java.lang.Boom").unwrap_err().contains("Boom"));
+        assert!(parse_info("ERROR java.lang.Boom")
+            .unwrap_err()
+            .contains("Boom"));
         assert!(parse_info("").is_err());
     }
 

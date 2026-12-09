@@ -129,7 +129,10 @@ mod tests {
     }
 
     fn zero_crossings(samples: &[f32]) -> usize {
-        samples.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count()
+        samples
+            .windows(2)
+            .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+            .count()
     }
 
     #[test]
@@ -142,16 +145,28 @@ mod tests {
     fn output_length_follows_the_ratio() {
         let input = vec![0.0; 48_000];
         let output = convert(48_000, 16_000, &input, 480);
-        assert!((output.len() as i64 - 16_000).abs() < 40, "{}", output.len());
+        assert!(
+            (output.len() as i64 - 16_000).abs() < 40,
+            "{}",
+            output.len()
+        );
         let output = convert(16_000, 44_100, &input[..16_000], 320);
-        assert!((output.len() as i64 - 44_100).abs() < 120, "{}", output.len());
+        assert!(
+            (output.len() as i64 - 44_100).abs() < 120,
+            "{}",
+            output.len()
+        );
     }
 
     #[test]
     fn keeps_a_voice_band_tone() {
         let output = convert(48_000, 16_000, &sine(48_000, 1_000.0, 1.0), 512);
         let steady = &output[2_000..14_000];
-        assert!((rms(steady) - 0.5 / 2f64.sqrt()).abs() < 0.01, "rms {}", rms(steady));
+        assert!(
+            (rms(steady) - 0.5 / 2f64.sqrt()).abs() < 0.01,
+            "rms {}",
+            rms(steady)
+        );
         // 1 kHz at 16 kHz is 750 cycles in 12 000 samples, two crossings each.
         let crossings = zero_crossings(steady);
         assert!((crossings as i64 - 1_500).abs() < 5, "{crossings}");
@@ -161,12 +176,18 @@ mod tests {
     fn removes_tones_above_the_new_nyquist() {
         // 12 kHz can't exist at 16 kHz; it must be filtered, not folded to 4 kHz.
         let output = convert(48_000, 16_000, &sine(48_000, 12_000.0, 0.5), 480);
-        assert!(rms(&output[1_000..7_000]) < 0.01, "rms {}", rms(&output[1_000..7_000]));
+        assert!(
+            rms(&output[1_000..7_000]) < 0.01,
+            "rms {}",
+            rms(&output[1_000..7_000])
+        );
     }
 
     #[test]
     fn keeps_dc_level() {
         let output = convert(16_000, 48_000, &vec![0.25; 8_000], 160);
-        assert!(output[2_000..20_000].iter().all(|s| (s - 0.25).abs() < 1e-3));
+        assert!(output[2_000..20_000]
+            .iter()
+            .all(|s| (s - 0.25).abs() < 1e-3));
     }
 }

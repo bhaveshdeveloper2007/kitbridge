@@ -38,8 +38,13 @@ impl AdbDevice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdbError {
-    Failed { action: &'static str, detail: String },
-    TimedOut { action: &'static str },
+    Failed {
+        action: &'static str,
+        detail: String,
+    },
+    TimedOut {
+        action: &'static str,
+    },
 }
 
 impl fmt::Display for AdbError {
@@ -105,27 +110,41 @@ impl Adb {
     }
 
     pub fn devices(&self) -> Result<Vec<AdbDevice>, AdbError> {
-        self.run("list devices", &["devices", "-l"], QUICK).map(|out| parse_devices(&out))
+        self.run("list devices", &["devices", "-l"], QUICK)
+            .map(|out| parse_devices(&out))
     }
 
     pub fn connect(&self, address: &str) -> Result<Result<(), ConnectFailure>, AdbError> {
-        self.run("connect", &["connect", address], CONNECT).map(|out| parse_connect(&out))
+        self.run("connect", &["connect", address], CONNECT)
+            .map(|out| parse_connect(&out))
     }
 
     pub fn shell(&self, serial: &str, command: &str) -> Result<String, AdbError> {
-        self.run("run a command on the phone", &["-s", serial, "shell", command], QUICK)
+        self.run(
+            "run a command on the phone",
+            &["-s", serial, "shell", command],
+            QUICK,
+        )
     }
 
     pub fn push(&self, serial: &str, local: &Path, remote: &str) -> Result<(), AdbError> {
         let local = local.to_string_lossy();
-        self.run("copy the helper to the phone", &["-s", serial, "push", &local, remote], TRANSFER)
-            .map(drop)
+        self.run(
+            "copy the helper to the phone",
+            &["-s", serial, "push", &local, remote],
+            TRANSFER,
+        )
+        .map(drop)
     }
 
     /// Forwards a free local TCP port to an abstract socket on the phone.
     pub fn forward(&self, serial: &str, socket: &str) -> Result<u16, AdbError> {
         let remote = format!("localabstract:{socket}");
-        let out = self.run("forward a port", &["-s", serial, "forward", "tcp:0", &remote], QUICK)?;
+        let out = self.run(
+            "forward a port",
+            &["-s", serial, "forward", "tcp:0", &remote],
+            QUICK,
+        )?;
         out.trim().parse().map_err(|_| AdbError::Failed {
             action: "forward a port",
             detail: format!("unexpected reply {:?}", out.trim()),
@@ -134,28 +153,41 @@ impl Adb {
 
     pub fn remove_forward(&self, serial: &str, port: u16) -> Result<(), AdbError> {
         let local = format!("tcp:{port}");
-        self.run("remove a forward", &["-s", serial, "forward", "--remove", &local], QUICK)
-            .map(drop)
+        self.run(
+            "remove a forward",
+            &["-s", serial, "forward", "--remove", &local],
+            QUICK,
+        )
+        .map(drop)
     }
 
     /// Makes the phone also listen for adb on Wi-Fi, until it restarts.
     pub fn tcpip(&self, serial: &str, port: u16) -> Result<(), AdbError> {
         let port = port.to_string();
-        self.run("turn on Wi-Fi debugging", &["-s", serial, "tcpip", &port], QUICK)
-            .map(drop)
+        self.run(
+            "turn on Wi-Fi debugging",
+            &["-s", serial, "tcpip", &port],
+            QUICK,
+        )
+        .map(drop)
     }
 
     /// Restarts the adb server from this process, so it gets this app's
     /// Local Network permission rather than whichever app started it.
     pub fn restart_server(&self) -> Result<(), AdbError> {
         self.run("stop the adb server", &["kill-server"], QUICK)?;
-        self.run("start the adb server", &["start-server"], QUICK).map(drop)
+        self.run("start the adb server", &["start-server"], QUICK)
+            .map(drop)
     }
 
     /// `adb mdns services`: phones advertising Android's wireless debugging.
     pub fn mdns_addresses(&self) -> Result<Vec<String>, AdbError> {
-        self.run("look for wireless-debugging phones", &["mdns", "services"], QUICK)
-            .map(|out| parse_mdns(&out))
+        self.run(
+            "look for wireless-debugging phones",
+            &["mdns", "services"],
+            QUICK,
+        )
+        .map(|out| parse_mdns(&out))
     }
 
     pub fn spawn_shell(&self, serial: &str, command: &str) -> std::io::Result<Child> {
@@ -168,7 +200,12 @@ impl Adb {
             .spawn()
     }
 
-    fn run(&self, action: &'static str, args: &[&str], timeout: Duration) -> Result<String, AdbError> {
+    fn run(
+        &self,
+        action: &'static str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<String, AdbError> {
         let mut child = Command::new(&self.path)
             .args(args)
             .env("ADB_MDNS", "1")
@@ -176,7 +213,10 @@ impl Adb {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| AdbError::Failed { action, detail: error.to_string() })?;
+            .map_err(|error| AdbError::Failed {
+                action,
+                detail: error.to_string(),
+            })?;
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());
         let deadline = Instant::now() + timeout;
@@ -190,7 +230,12 @@ impl Adb {
                     }
                     return Err(AdbError::TimedOut { action });
                 }
-                Err(error) => return Err(AdbError::Failed { action, detail: error.to_string() }),
+                Err(error) => {
+                    return Err(AdbError::Failed {
+                        action,
+                        detail: error.to_string(),
+                    })
+                }
             }
         };
         let out = stdout.join().unwrap_or_default();
@@ -199,7 +244,10 @@ impl Adb {
             Ok(if out.trim().is_empty() { err } else { out })
         } else {
             let detail = if err.trim().is_empty() { out } else { err };
-            Err(AdbError::Failed { action, detail: detail.trim().to_owned() })
+            Err(AdbError::Failed {
+                action,
+                detail: detail.trim().to_owned(),
+            })
         }
     }
 }
@@ -262,7 +310,12 @@ pub fn parse_devices(output: &str) -> Vec<AdbDevice> {
             let mut fields = line.split_whitespace();
             let serial = fields.next()?.to_owned();
             let state = fields.next()?.to_owned();
-            let mut device = AdbDevice { serial, state, model: None, usb: false };
+            let mut device = AdbDevice {
+                serial,
+                state,
+                model: None,
+                usb: false,
+            };
             for field in fields {
                 if let Some(model) = field.strip_prefix("model:") {
                     device.model = Some(model.replace('_', " "));
@@ -300,7 +353,10 @@ pub fn parse_mdns(output: &str) -> Vec<String> {
     output
         .lines()
         .filter(|line| {
-            matches!(line.split_whitespace().nth(1), Some("_adb-tls-connect._tcp" | "_adb._tcp"))
+            matches!(
+                line.split_whitespace().nth(1),
+                Some("_adb-tls-connect._tcp" | "_adb._tcp")
+            )
         })
         .filter_map(|line| line.split_whitespace().last().map(str::to_owned))
         .filter(|address| address.contains(':'))
@@ -325,13 +381,18 @@ mod tests {
         assert!(!devices[1].usb && devices[1].is_ready());
         assert!(!devices[2].is_ready());
         assert_eq!(devices[3].state, "unauthorized");
-        assert!(parse_devices("* daemon started successfully\nList of devices attached\n").is_empty());
+        assert!(
+            parse_devices("* daemon started successfully\nList of devices attached\n").is_empty()
+        );
     }
 
     #[test]
     fn classifies_connect_replies() {
         assert_eq!(parse_connect("connected to 192.168.1.20:5555\n"), Ok(()));
-        assert_eq!(parse_connect("already connected to 100.101.102.103:5555"), Ok(()));
+        assert_eq!(
+            parse_connect("already connected to 100.101.102.103:5555"),
+            Ok(())
+        );
         assert_eq!(
             parse_connect("failed to connect to '192.168.1.20:5555': No route to host"),
             Err(ConnectFailure::NoRoute)
@@ -353,7 +414,10 @@ mod tests {
     #[test]
     fn explains_failures_with_the_address() {
         let text = ConnectFailure::Refused.explain("10.0.0.2:5555");
-        assert!(text.contains("10.0.0.2:5555") && text.contains("Wireless debugging"), "{text}");
+        assert!(
+            text.contains("10.0.0.2:5555") && text.contains("Wireless debugging"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -366,9 +430,13 @@ mod tests {
 
     #[test]
     fn candidates_include_homebrew_and_sdk() {
-        let list = candidates(Some(Path::new("/Applications/PhoneBridge.app/Contents/Resources/adb")));
+        let list = candidates(Some(Path::new(
+            "/Applications/PhoneBridge.app/Contents/Resources/adb",
+        )));
         assert!(list.iter().any(|p| p.ends_with("Resources/adb")));
         assert!(list.iter().any(|p| p == Path::new("/opt/homebrew/bin/adb")));
-        assert!(list.iter().any(|p| p.ends_with("Library/Android/sdk/platform-tools/adb")));
+        assert!(list
+            .iter()
+            .any(|p| p.ends_with("Library/Android/sdk/platform-tools/adb")));
     }
 }

@@ -20,8 +20,8 @@ mod sound;
 pub use adb::{Adb, AdbDevice, AdbError, ConnectFailure};
 pub use helper::{check_support, PhoneSupport};
 pub use network::{
-    find_phone, normalize_address, set_up_wireless, tailscale_android_peers, wifi_router, ConnectionMode,
-    ConnectionPrefs, TailscalePeer, Target, Via, WirelessSetup,
+    find_phone, normalize_address, set_up_wireless, tailscale_android_peers, wifi_router,
+    ConnectionMode, ConnectionPrefs, TailscalePeer, Target, Via, WirelessSetup,
 };
 pub use session::{Session, SessionConfig, SessionEvent};
 pub use sound::{input_devices, output_devices, SoundDevice};

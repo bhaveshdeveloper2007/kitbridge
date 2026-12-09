@@ -1,4 +1,4 @@
-//! The phone-side helper is built separately (scripts/build-android-helper.sh,
+//! The phone-side helper is built separately (mac/audio/scripts/build-android-helper.sh,
 //! which needs a JDK and the Android SDK) and embedded from its committed jar.
 
 use std::fs;
@@ -12,7 +12,7 @@ fn main() {
     println!("cargo:rerun-if-changed={JAR}");
     println!("cargo:rerun-if-changed={SOURCES}");
     let Some(jar_time) = modified(Path::new(JAR)) else {
-        panic!("{JAR} is missing: run scripts/build-android-helper.sh first");
+        panic!("{JAR} is missing: run mac/audio/scripts/build-android-helper.sh first");
     };
     let newest_source = fs::read_dir(SOURCES)
         .into_iter()
@@ -21,7 +21,7 @@ fn main() {
         .filter_map(|entry| modified(&entry.path()))
         .max();
     if newest_source.is_some_and(|source| source > jar_time) {
-        println!("cargo:warning=android/helper sources are newer than the jar; run scripts/build-android-helper.sh");
+        println!("cargo:warning=android/helper sources are newer than the jar; run mac/audio/scripts/build-android-helper.sh");
     }
 }
 

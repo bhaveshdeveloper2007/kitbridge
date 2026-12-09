@@ -8,10 +8,13 @@ import android.net.LocalSocket;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 
 /**
- * Serves call audio to the Mac over an abstract local socket, reached through
- * {@code adb forward} (USB, Wi-Fi, the phone's hotspot or a VPN alike).
+ * Captures cellular-call audio in the shell process. It prefers a per-call
+ * encrypted TCP stream to the Mac and falls back to an abstract local socket
+ * reached through {@code adb forward} when the network blocks that stream.
  *
  * The Mac may connect before a call is live, for instance while the phone is
  * still ringing. A watcher follows the phone's audio mode and opens the
@@ -31,16 +34,30 @@ final class AudioServer {
     private AudioServer() {
     }
 
-    static void serve(String socketName, int prebufferMs, boolean muteMic, String initialRoute) throws Exception {
-        LocalServerSocket server = new LocalServerSocket(socketName);
-        exitUnlessConnectedWithin(ACCEPT_TIMEOUT_MS);
-        System.out.println("READY " + Protocol.VERSION);
-        System.out.flush();
-        LocalSocket client = server.accept();
-        accepted = true;
-        server.close();
-
-        Protocol.Channel channel = new Protocol.Channel(client.getInputStream(), client.getOutputStream());
+    static void serve(String socketName, int prebufferMs, boolean muteMic, String initialRoute,
+                      String directHost, int directPort, byte[] directKey) throws Exception {
+        Protocol.Channel channel = null;
+        if (directHost != null && directPort > 0 && directKey != null) {
+            Socket direct = new Socket();
+            try {
+                direct.connect(new InetSocketAddress(directHost, directPort), 3000);
+                direct.setTcpNoDelay(true);
+                channel = new Protocol.Channel(direct.getInputStream(), direct.getOutputStream(), directKey);
+                ready("READY_DIRECT");
+            } catch (Exception blockedNetworkPath) {
+                try { direct.close(); } catch (IOException ignored) {}
+                System.out.println("STATUS direct Wi-Fi stream unavailable; using paired ADB audio tunnel");
+            }
+        }
+        if (channel == null) {
+            LocalServerSocket server = new LocalServerSocket(socketName);
+            exitUnlessConnectedWithin(ACCEPT_TIMEOUT_MS);
+            ready("READY_LOCAL");
+            LocalSocket client = server.accept();
+            accepted = true;
+            server.close();
+            channel = new Protocol.Channel(client.getInputStream(), client.getOutputStream());
+        }
         channel.sendText(Protocol.HELLO, "PhoneBridge " + Protocol.VERSION + " "
                 + Protocol.SAMPLE_RATE + " " + Protocol.FRAME_MS);
         CallWatcher watcher = new CallWatcher(channel, prebufferMs, muteMic, initialRoute);
@@ -49,8 +66,13 @@ final class AudioServer {
             receiveFromMac(channel, watcher);
         } finally {
             watcher.stop();
-            client.close();
+            channel.close();
         }
+    }
+
+    private static void ready(String message) {
+        System.out.println(message);
+        System.out.flush();
     }
 
     /** Hands the Mac's microphone to the live call, until the Mac disconnects or quits. */

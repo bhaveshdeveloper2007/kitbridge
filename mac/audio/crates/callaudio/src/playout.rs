@@ -47,7 +47,11 @@ impl PlayoutBuffer {
         if !self.playing && self.samples.len() >= self.target {
             self.playing = true;
         }
-        let available = if self.playing { self.samples.len().min(out.len()) } else { 0 };
+        let available = if self.playing {
+            self.samples.len().min(out.len())
+        } else {
+            0
+        };
         for (slot, sample) in out.iter_mut().zip(self.samples.drain(..available)) {
             *slot = sample;
         }
@@ -59,7 +63,10 @@ impl PlayoutBuffer {
             let fade_start = available - fade_before;
             let fade_len = fade_before + fade_after;
             let level = out[fade_start];
-            for (index, sample) in out[fade_start..fade_start + fade_len].iter_mut().enumerate() {
+            for (index, sample) in out[fade_start..fade_start + fade_len]
+                .iter_mut()
+                .enumerate()
+            {
                 *sample = level * (1.0 - (index + 1) as f32 / fade_len as f32);
             }
             out[fade_start + fade_len..].fill(0.0);

@@ -38,7 +38,11 @@ public final class Main {
                 }
                 boolean muteMic = args.length > 3 && args[3].equals("mute-mic");
                 String route = args.length > 4 ? args[4] : "mac";
-                AudioServer.serve(args[1], Integer.parseInt(args[2]), muteMic, route);
+                String directHost = args.length > 5 && !args[5].isEmpty() ? args[5] : null;
+                int directPort = args.length > 6 ? Integer.parseInt(args[6]) : 0;
+                byte[] directKey = args.length > 7 ? decodeHex(args[7]) : null;
+                AudioServer.serve(args[1], Integer.parseInt(args[2]), muteMic, route,
+                        directHost, directPort, directKey);
                 break;
             case "info":
                 Diagnostics.info();
@@ -69,5 +73,17 @@ public final class Main {
             default:
                 throw new IllegalArgumentException("usage: serve | info | tone | route speaker|earpiece");
         }
+    }
+
+    private static byte[] decodeHex(String text) {
+        if (text.length() != 64) throw new IllegalArgumentException("invalid audio key");
+        byte[] out = new byte[32];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(text.charAt(i * 2), 16);
+            int lo = Character.digit(text.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) throw new IllegalArgumentException("invalid audio key");
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
     }
 }

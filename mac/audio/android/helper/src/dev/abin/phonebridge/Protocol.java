@@ -1,11 +1,16 @@
 package dev.abin.phonebridge;
 
 import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Frames exchanged with the Mac over one socket:
@@ -53,19 +58,38 @@ final class Protocol {
     static final class Channel {
         private final DataInputStream in;
         private final OutputStream out;
+        private final DataOutputStream dataOut;
+        private final byte[] secureKey;
+        private final SecureRandom random = new SecureRandom();
 
         Channel(InputStream in, OutputStream out) {
+            this(in, out, null);
+        }
+
+        Channel(InputStream in, OutputStream out, byte[] secureKey) {
             this.in = new DataInputStream(in);
             this.out = out;
+            this.dataOut = new DataOutputStream(out);
+            this.secureKey = secureKey;
         }
 
         synchronized void send(int type, byte[] payload, int length) throws IOException {
             if (length > MAX_PAYLOAD) {
                 throw new IllegalArgumentException("payload too long: " + length);
             }
-            byte[] header = {(byte) type, (byte) (length & 0xFF), (byte) ((length >> 8) & 0xFF)};
-            out.write(header);
-            out.write(payload, 0, length);
+            byte[] plain = new byte[length + 3];
+            plain[0] = (byte) type;
+            plain[1] = (byte) (length & 0xFF);
+            plain[2] = (byte) ((length >> 8) & 0xFF);
+            System.arraycopy(payload, 0, plain, 3, length);
+            if (secureKey == null) {
+                out.write(plain);
+            } else {
+                byte[] nonce = new byte[12]; random.nextBytes(nonce);
+                byte[] encrypted = crypt(Cipher.ENCRYPT_MODE, nonce, plain);
+                dataOut.writeInt(nonce.length + encrypted.length);
+                out.write(nonce); out.write(encrypted);
+            }
             out.flush();
         }
 
@@ -76,10 +100,22 @@ final class Protocol {
 
         /** Returns null once the Mac has closed the connection. */
         Frame receive() throws IOException {
-            int type = in.read();
-            if (type < 0) {
-                return null;
+            int type;
+            if (secureKey != null) {
+                int length;
+                try { length = in.readInt(); } catch (EOFException closed) { return null; }
+                if (length < 31 || length > 12 + 16 + MAX_PAYLOAD + 3) throw new IOException("invalid encrypted audio frame length");
+                byte[] nonce = new byte[12]; in.readFully(nonce);
+                byte[] encrypted = new byte[length - nonce.length]; in.readFully(encrypted);
+                byte[] plain = crypt(Cipher.DECRYPT_MODE, nonce, encrypted);
+                if (plain.length < 3) throw new IOException("truncated encrypted audio frame");
+                type = plain[0] & 0xFF;
+                int payloadLength = (plain[1] & 0xFF) | ((plain[2] & 0xFF) << 8);
+                if (plain.length != payloadLength + 3) throw new IOException("invalid decrypted audio frame length");
+                return new Frame(type, java.util.Arrays.copyOfRange(plain, 3, plain.length));
             }
+            type = in.read();
+            if (type < 0) return null;
             try {
                 int low = in.readUnsignedByte();
                 int high = in.readUnsignedByte();
@@ -90,5 +126,15 @@ final class Protocol {
                 return null;
             }
         }
+
+        private byte[] crypt(int mode, byte[] nonce, byte[] bytes) throws IOException {
+            try {
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(mode, new SecretKeySpec(secureKey, "AES"), new GCMParameterSpec(128, nonce));
+                return cipher.doFinal(bytes);
+            } catch (Exception error) { throw new IOException("encrypted audio frame rejected", error); }
+        }
+
+        void close() throws IOException { in.close(); out.close(); }
     }
 }

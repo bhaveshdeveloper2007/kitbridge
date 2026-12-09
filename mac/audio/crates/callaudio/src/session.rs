@@ -6,8 +6,8 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::adb::Adb;
-use crate::helper::HelperProcess;
+use crate::helper::{DirectAudio, HelperProcess};
 use crate::network::{self, ConnectionPrefs, Via};
 use crate::playout::PlayoutBuffer;
 use crate::protocol::{self, Frame};
@@ -47,17 +47,33 @@ pub struct SessionConfig {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SessionEvent {
-    Connecting { step: String },
+    Connecting {
+        step: String,
+    },
     /// Connected to the phone and waiting for a call's audio to go live.
-    Ready { via: Via },
+    Ready {
+        via: Via,
+    },
     /// A call is live and its audio runs through the Mac.
-    Live { via: Via },
+    Live {
+        via: Via,
+    },
     /// Live, low-rate voice levels for the call indicator; these never include audio samples.
-    Level { microphone: f32, caller: f32 },
+    Level {
+        microphone: f32,
+        caller: f32,
+    },
     /// Audio flows, but something is missing or degraded.
-    Warning { message: String },
-    Stopped { error: Option<String> },
-    Recording { active: bool, error: Option<String> },
+    Warning {
+        message: String,
+    },
+    Stopped {
+        error: Option<String>,
+    },
+    Recording {
+        active: bool,
+        error: Option<String>,
+    },
 }
 
 type Events = Arc<dyn Fn(SessionEvent) + Send + Sync>;
@@ -80,23 +96,38 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(config: SessionConfig, on_event: impl Fn(SessionEvent) + Send + Sync + 'static) -> Self {
+    pub fn start(
+        config: SessionConfig,
+        on_event: impl Fn(SessionEvent) + Send + Sync + 'static,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (control, commands) = mpsc::sync_channel(8);
         let events: Events = Arc::new(on_event);
         let spawned = {
             let stop = Arc::clone(&stop);
             let events = Arc::clone(&events);
-            thread::Builder::new().name("call-audio".into()).spawn(move || {
-                let error = run(&config, &stop, &events, commands).err();
-                events(SessionEvent::Stopped { error });
-            })
+            thread::Builder::new()
+                .name("call-audio".into())
+                .spawn(move || {
+                    let error = run(&config, &stop, &events, commands).err();
+                    events(SessionEvent::Stopped { error });
+                })
         };
         match spawned {
-            Ok(thread) => Self { stop, control, thread: Some(thread) },
+            Ok(thread) => Self {
+                stop,
+                control,
+                thread: Some(thread),
+            },
             Err(error) => {
-                events(SessionEvent::Stopped { error: Some(format!("Couldn't start call audio: {error}")) });
-                Self { stop, control, thread: None }
+                events(SessionEvent::Stopped {
+                    error: Some(format!("Couldn't start call audio: {error}")),
+                });
+                Self {
+                    stop,
+                    control,
+                    thread: None,
+                }
             }
         }
     }
@@ -112,8 +143,12 @@ impl Session {
         }
     }
 
-    pub fn record_start(&self, path: PathBuf) { let _ = self.control.try_send(Input::RecordStart(path)); }
-    pub fn record_stop(&self) { let _ = self.control.try_send(Input::RecordStop); }
+    pub fn record_start(&self, path: PathBuf) {
+        let _ = self.control.try_send(Input::RecordStart(path));
+    }
+    pub fn record_stop(&self) {
+        let _ = self.control.try_send(Input::RecordStop);
+    }
 
     fn halt(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -138,16 +173,47 @@ struct Playback {
     rate: Arc<AtomicU32>,
 }
 
-fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands: mpsc::Receiver<Input>) -> Result<(), String> {
-    events(SessionEvent::Connecting { step: "Finding the phone…".to_owned() });
+fn run(
+    config: &SessionConfig,
+    stop: &Arc<AtomicBool>,
+    events: &Events,
+    commands: mpsc::Receiver<Input>,
+) -> Result<(), String> {
+    events(SessionEvent::Connecting {
+        step: "Finding the phone…".to_owned(),
+    });
     let target = network::find_phone(&config.adb, &config.prefs)?;
     if stop.load(Ordering::SeqCst) {
         return Ok(());
     }
     let via = target.via;
-    events(SessionEvent::Connecting { step: format!("Connecting over {}…", via.label()) });
-    let helper = HelperProcess::start(&config.adb, &target.serial, via.buffer_ms(), config.mute_phone_mic, &config.initial_route)?;
-    let mut link = connect(helper.port)?;
+    events(SessionEvent::Connecting {
+        step: format!("Connecting over {}…", via.label()),
+    });
+    let direct = direct_audio_listener();
+    let helper = HelperProcess::start(
+        &config.adb,
+        &target.serial,
+        via.buffer_ms(),
+        config.mute_phone_mic,
+        &config.initial_route,
+        direct.as_ref().map(|(config, _, _)| config),
+    )?;
+    events(SessionEvent::Connecting {
+        step: if helper.direct {
+            "Starting encrypted direct Wi-Fi audio…".to_owned()
+        } else {
+            "Starting the paired ADB audio fallback…".to_owned()
+        },
+    });
+    let (mut link, secure_key) = if helper.direct {
+        let (_, listener, key) = direct
+            .as_ref()
+            .ok_or("The phone selected Wi-Fi audio but no direct listener was available.")?;
+        (accept_direct(listener, key, stop)?, Some(*key))
+    } else {
+        (connect(helper.port)?, None)
+    };
 
     let playback = Playback {
         buffer: Arc::new(Mutex::new(PlayoutBuffer::new(0, 0))),
@@ -157,7 +223,14 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands
     let reader_link = link
         .try_clone()
         .map_err(|error| format!("Couldn't share the audio link: {error}"))?;
-    let reader = spawn_reader(reader_link, &playback, inputs.clone(), Arc::clone(events), Arc::clone(stop))?;
+    let reader = spawn_reader(
+        reader_link,
+        &playback,
+        inputs.clone(),
+        Arc::clone(events),
+        Arc::clone(stop),
+        secure_key,
+    )?;
     events(SessionEvent::Ready { via });
 
     let mut live: Option<LiveAudio> = None;
@@ -172,18 +245,34 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands
         while let Ok(command) = commands.try_recv() {
             match command {
                 Input::Route(route) => {
-                    protocol::write_frame(&mut link, protocol::ROUTE, route.as_bytes())
-                        .map_err(|error| format!("Couldn't switch call audio: {error}"))?;
+                    write_link(
+                        &mut link,
+                        secure_key.as_ref(),
+                        protocol::ROUTE,
+                        route.as_bytes(),
+                    )
+                    .map_err(|error| format!("Couldn't switch call audio: {error}"))?;
                     if route != "mac" {
-                        if live.take().is_some() { events(SessionEvent::Ready { via }); }
+                        if live.take().is_some() {
+                            events(SessionEvent::Ready { via });
+                        }
                         stop_recording(&mut recorder, events);
                     }
                 }
                 Input::RecordStart(path) => {
                     stop_recording(&mut recorder, events);
                     match WavRecorder::create(path) {
-                        Ok(writer) => { recorder = Some(writer); events(SessionEvent::Recording { active: true, error: None }); }
-                        Err(error) => events(SessionEvent::Recording { active: false, error: Some(format!("Couldn't start call recording: {error}")) }),
+                        Ok(writer) => {
+                            recorder = Some(writer);
+                            events(SessionEvent::Recording {
+                                active: true,
+                                error: None,
+                            });
+                        }
+                        Err(error) => events(SessionEvent::Recording {
+                            active: false,
+                            error: Some(format!("Couldn't start call recording: {error}")),
+                        }),
                     }
                 }
                 Input::RecordStop => stop_recording(&mut recorder, events),
@@ -192,27 +281,51 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands
         }
         match received.recv_timeout(POLL) {
             Ok(Input::Microphone(chunk)) => {
-                microphone_level = if config.mute_mac_mic { 0.0 } else { rms(&chunk) };
+                microphone_level = if config.mute_mac_mic {
+                    0.0
+                } else {
+                    rms(&chunk)
+                };
                 if let Some(audio) = &mut live {
-                    if let Err(error) = audio.send(&mut link, &chunk, config.mute_mac_mic, recorder.as_mut()) {
+                    if let Err(error) = audio.send(
+                        &mut link,
+                        secure_key.as_ref(),
+                        &chunk,
+                        config.mute_mac_mic,
+                        recorder.as_mut(),
+                    ) {
                         break Err(error);
                     }
                 }
                 if last_level_event.elapsed() >= Duration::from_millis(50) {
-                    events(SessionEvent::Level { microphone: microphone_level, caller: caller_level });
+                    events(SessionEvent::Level {
+                        microphone: microphone_level,
+                        caller: caller_level,
+                    });
                     last_level_event = std::time::Instant::now();
                 }
             }
             Ok(Input::CallerLevel(level)) => {
                 caller_level = level;
                 if last_level_event.elapsed() >= Duration::from_millis(50) {
-                    events(SessionEvent::Level { microphone: microphone_level, caller: caller_level });
+                    events(SessionEvent::Level {
+                        microphone: microphone_level,
+                        caller: caller_level,
+                    });
                     last_level_event = std::time::Instant::now();
                 }
             }
-            Ok(Input::Caller(pcm)) => if let Some(writer) = recorder.as_mut() {
-                if let Err(error) = writer.push_caller(&pcm) { stop_recording(&mut recorder, events); events(SessionEvent::Recording { active: false, error: Some(format!("Call recording stopped: {error}")) }); }
-            },
+            Ok(Input::Caller(pcm)) => {
+                if let Some(writer) = recorder.as_mut() {
+                    if let Err(error) = writer.push_caller(&pcm) {
+                        stop_recording(&mut recorder, events);
+                        events(SessionEvent::Recording {
+                            active: false,
+                            error: Some(format!("Call recording stopped: {error}")),
+                        });
+                    }
+                }
+            }
             Ok(Input::CallLive(true)) if live.is_none() => {
                 match LiveAudio::open(config, &playback, via.buffer_ms(), inputs.clone(), events) {
                     Ok(audio) => {
@@ -230,23 +343,32 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands
             }
             Ok(Input::CallLive(true)) => {}
             Ok(Input::PhoneGone(result)) => break result,
-            Ok(Input::RecordStart(_)) | Ok(Input::RecordStop) => {},
+            Ok(Input::RecordStart(_)) | Ok(Input::RecordStop) => {}
             Ok(Input::Route(route)) => {
-                protocol::write_frame(&mut link, protocol::ROUTE, route.as_bytes())
-                    .map_err(|error| format!("Couldn't switch call audio: {error}"))?;
+                write_link(
+                    &mut link,
+                    secure_key.as_ref(),
+                    protocol::ROUTE,
+                    route.as_bytes(),
+                )
+                .map_err(|error| format!("Couldn't switch call audio: {error}"))?;
                 if route != "mac" {
-                    if live.take().is_some() { events(SessionEvent::Ready { via }); }
+                    if live.take().is_some() {
+                        events(SessionEvent::Ready { via });
+                    }
                     stop_recording(&mut recorder, events);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break Err("The audio reader stopped.".to_owned()),
+            Err(RecvTimeoutError::Disconnected) => {
+                break Err("The audio reader stopped.".to_owned())
+            }
         }
     };
 
     stop_recording(&mut recorder, events);
     drop(live);
-    if let Err(error) = protocol::write_frame(&mut link, protocol::QUIT, &[]) {
+    if let Err(error) = write_link(&mut link, secure_key.as_ref(), protocol::QUIT, &[]) {
         log::debug!("logName=quitNotSent, error={error}");
     }
     if let Err(error) = link.shutdown(Shutdown::Both) {
@@ -261,17 +383,126 @@ fn run(config: &SessionConfig, stop: &Arc<AtomicBool>, events: &Events, commands
     outcome
 }
 
+fn direct_audio_listener() -> Option<(DirectAudio, TcpListener, [u8; 32])> {
+    let address = std::env::var("KITBRIDGE_PHONE_ADDRESS").ok()?;
+    let host = if address.starts_with('[') {
+        address
+            .split_once(']')?
+            .0
+            .trim_start_matches('[')
+            .to_owned()
+    } else {
+        address.rsplit_once(':')?.0.to_owned()
+    };
+    let peer_ip = host.parse::<std::net::IpAddr>().ok()?;
+    if peer_ip.is_loopback() {
+        return None;
+    }
+    let peer = SocketAddr::new(peer_ip, 47811);
+    // Ask the routing table which Mac address the phone can reach. This also
+    // selects a VPN interface when the encrypted Kitbridge link uses one.
+    let route = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    route.connect(peer).ok()?;
+    let local_ip = route.local_addr().ok()?.ip();
+    let listener = TcpListener::bind(SocketAddr::new(local_ip, 0)).ok()?;
+    listener.set_nonblocking(true).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let mut key = [0u8; 32];
+    File::open("/dev/urandom").ok()?.read_exact(&mut key).ok()?;
+    let key_hex = key
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    Some((
+        DirectAudio {
+            host: local_ip.to_string(),
+            port,
+            key_hex,
+        },
+        listener,
+        key,
+    ))
+}
+
+fn accept_direct(
+    listener: &TcpListener,
+    key: &[u8; 32],
+    stop: &AtomicBool,
+) -> Result<TcpStream, String> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut link = loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err("Call audio was cancelled.".to_owned());
+        }
+        match listener.accept() {
+            Ok((link, _)) => break link,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(25))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                return Err("The phone couldn't open the direct Wi-Fi audio stream.".to_owned())
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Couldn't accept the phone's Wi-Fi audio stream: {error}"
+                ))
+            }
+        }
+    };
+    link.set_nonblocking(false)
+        .map_err(|error| format!("Couldn't configure the Wi-Fi audio socket: {error}"))?;
+    link.set_nodelay(true).map_err(|error| error.to_string())?;
+    link.set_read_timeout(Some(HELLO_TIMEOUT))
+        .map_err(|error| error.to_string())?;
+    match protocol::read_secure_frame(&mut link, key)
+        .map_err(|error| format!("Encrypted Wi-Fi audio handshake failed: {error}"))?
+    {
+        Some(Frame::Hello(hello)) => protocol::check_hello(&hello)?,
+        Some(other) => {
+            return Err(format!(
+                "The phone sent {other:?} before its audio greeting."
+            ))
+        }
+        None => return Err("The phone closed the Wi-Fi audio stream.".to_owned()),
+    }
+    link.set_read_timeout(None)
+        .map_err(|error| error.to_string())?;
+    link.set_write_timeout(Some(WRITE_TIMEOUT))
+        .map_err(|error| error.to_string())?;
+    Ok(link)
+}
+
+fn write_link(
+    link: &mut TcpStream,
+    key: Option<&[u8; 32]>,
+    kind: u8,
+    payload: &[u8],
+) -> std::io::Result<()> {
+    if let Some(key) = key {
+        protocol::write_secure_frame(link, key, kind, payload)
+    } else {
+        protocol::write_frame(link, kind, payload)
+    }
+}
+
 fn connect(port: u16) -> Result<TcpStream, String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut link = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
         .map_err(|error| format!("Couldn't reach the phone helper: {error}"))?;
-    let configure =
-        |result: std::io::Result<()>| result.map_err(|error| format!("Couldn't set up the audio link: {error}"));
+    let configure = |result: std::io::Result<()>| {
+        result.map_err(|error| format!("Couldn't set up the audio link: {error}"))
+    };
     configure(link.set_nodelay(true))?;
     configure(link.set_read_timeout(Some(HELLO_TIMEOUT)))?;
     match protocol::read_frame(&mut link) {
         Ok(Some(Frame::Hello(hello))) => protocol::check_hello(&hello)?,
-        Ok(Some(other)) => return Err(format!("The phone helper sent {other:?} before its greeting.")),
+        Ok(Some(other)) => {
+            return Err(format!(
+                "The phone helper sent {other:?} before its greeting."
+            ))
+        }
         Ok(None) => return Err("The phone helper closed the connection.".to_owned()),
         Err(error) => return Err(format!("The phone helper didn't answer: {error}")),
     }
@@ -299,39 +530,59 @@ impl LiveAudio {
         events: &Events,
     ) -> Result<Self, String> {
         let speaker_events = Arc::clone(events);
-        let speaker = sound::open_speaker(config.speaker.as_deref(), Arc::clone(&playback.buffer), move |error| {
-            speaker_events(SessionEvent::Warning { message: format!("Speaker problem: {error}") });
-        })?;
+        let speaker = sound::open_speaker(
+            config.speaker.as_deref(),
+            Arc::clone(&playback.buffer),
+            move |error| {
+                speaker_events(SessionEvent::Warning {
+                    message: format!("Speaker problem: {error}"),
+                });
+            },
+        )?;
         let mic_events = Arc::clone(events);
         let microphone = sound::open_microphone(
             config.microphone.as_deref(),
             move |samples| {
                 // A full queue means the link is behind; dropping keeps the delay short.
-                if inputs.try_send(Input::Microphone(samples.to_vec())).is_err() {
+                if inputs
+                    .try_send(Input::Microphone(samples.to_vec()))
+                    .is_err()
+                {
                     log::debug!("logName=micChunkDropped");
                 }
             },
-            move |error| mic_events(SessionEvent::Warning { message: format!("Microphone problem: {error}") }),
+            move |error| {
+                mic_events(SessionEvent::Warning {
+                    message: format!("Microphone problem: {error}"),
+                })
+            },
         );
         let microphone = match microphone {
             Ok(microphone) => Some(microphone),
             Err(error) => {
                 // Keep caller audio playing even when the Mac mic is denied or busy.
                 events(SessionEvent::Warning {
-                    message: format!("Mac microphone unavailable; caller audio will still play: {error}"),
+                    message: format!(
+                        "Mac microphone unavailable; caller audio will still play: {error}"
+                    ),
                 });
                 None
             }
         };
         let per_ms = speaker.rate as usize / 1000;
         {
-            let mut buffer = playback.buffer.lock().map_err(|_| "The playback buffer broke.".to_owned())?;
+            let mut buffer = playback
+                .buffer
+                .lock()
+                .map_err(|_| "The playback buffer broke.".to_owned())?;
             buffer.clear();
             buffer.resize(per_ms * buffer_ms as usize, per_ms * buffer_ms as usize * 4);
         }
         playback.rate.store(speaker.rate, Ordering::SeqCst);
         Ok(Self {
-            to_link: microphone.as_ref().map(|mic| Resampler::new(mic.rate, protocol::SAMPLE_RATE)),
+            to_link: microphone
+                .as_ref()
+                .map(|mic| Resampler::new(mic.rate, protocol::SAMPLE_RATE)),
             _speaker: speaker,
             _microphone: microphone,
             pending: Vec::new(),
@@ -340,7 +591,14 @@ impl LiveAudio {
         })
     }
 
-    fn send(&mut self, link: &mut TcpStream, chunk: &[f32], muted: bool, mut recorder: Option<&mut WavRecorder>) -> Result<(), String> {
+    fn send(
+        &mut self,
+        link: &mut TcpStream,
+        secure_key: Option<&[u8; 32]>,
+        chunk: &[f32],
+        muted: bool,
+        mut recorder: Option<&mut WavRecorder>,
+    ) -> Result<(), String> {
         if muted {
             self.pending.clear();
             self.pending.resize(protocol::FRAME_SAMPLES, 0.0);
@@ -352,8 +610,10 @@ impl LiveAudio {
         while self.pending.len() >= protocol::FRAME_SAMPLES {
             let pcm = protocol::f32_to_pcm16(&self.pending[..protocol::FRAME_SAMPLES]);
             self.pending.drain(..protocol::FRAME_SAMPLES);
-            if let Some(writer) = recorder.as_deref_mut() { writer.push_microphone(&pcm)?; }
-            protocol::write_frame(link, protocol::UPLINK, &pcm)
+            if let Some(writer) = recorder.as_deref_mut() {
+                writer.push_microphone(&pcm)?;
+            }
+            write_link(link, secure_key, protocol::UPLINK, &pcm)
                 .map_err(|error| format!("The audio link broke: {error}"))?;
         }
         Ok(())
@@ -361,10 +621,18 @@ impl LiveAudio {
 }
 
 fn stop_recording(recorder: &mut Option<WavRecorder>, events: &Events) {
-    let Some(mut writer) = recorder.take() else { return };
+    let Some(mut writer) = recorder.take() else {
+        return;
+    };
     match writer.finish() {
-        Ok(()) => events(SessionEvent::Recording { active: false, error: None }),
-        Err(error) => events(SessionEvent::Recording { active: false, error: Some(format!("Couldn't finalize call recording: {error}")) }),
+        Ok(()) => events(SessionEvent::Recording {
+            active: false,
+            error: None,
+        }),
+        Err(error) => events(SessionEvent::Recording {
+            active: false,
+            error: Some(format!("Couldn't finalize call recording: {error}")),
+        }),
     }
 }
 
@@ -384,19 +652,39 @@ struct WavRecorder {
 impl WavRecorder {
     fn create(path: PathBuf) -> Result<Self, String> {
         let mut file = File::create(path).map_err(|error| error.to_string())?;
-        file.write_all(&[0; 44]).map_err(|error| error.to_string())?;
-        Ok(Self { file, caller: VecDeque::new(), microphone: VecDeque::new(), data_bytes: 0 })
+        file.write_all(&[0; 44])
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            file,
+            caller: VecDeque::new(),
+            microphone: VecDeque::new(),
+            data_bytes: 0,
+        })
     }
 
-    fn push_caller(&mut self, pcm: &[u8]) -> Result<(), String> { self.push(pcm, true) }
-    fn push_microphone(&mut self, pcm: &[u8]) -> Result<(), String> { self.push(pcm, false) }
+    fn push_caller(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.push(pcm, true)
+    }
+    fn push_microphone(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.push(pcm, false)
+    }
 
     fn push(&mut self, pcm: &[u8], caller: bool) -> Result<(), String> {
-        let samples: Vec<i16> = pcm.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]])).collect();
-        let queue = if caller { &mut self.caller } else { &mut self.microphone };
+        let samples: Vec<i16> = pcm
+            .chunks_exact(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        let queue = if caller {
+            &mut self.caller
+        } else {
+            &mut self.microphone
+        };
         for frame in samples.chunks(protocol::FRAME_SAMPLES) {
             if frame.len() == protocol::FRAME_SAMPLES {
-                queue.push_back(TimedPcm { at: Instant::now(), samples: frame.to_vec() });
+                queue.push_back(TimedPcm {
+                    at: Instant::now(),
+                    samples: frame.to_vec(),
+                });
             }
         }
         self.flush(false)
@@ -404,12 +692,27 @@ impl WavRecorder {
 
     fn flush(&mut self, force: bool) -> Result<(), String> {
         loop {
-            let caller_ready = self.caller.front().is_some_and(|frame| force || frame.at.elapsed() >= Duration::from_millis(40));
-            let mic_ready = self.microphone.front().is_some_and(|frame| force || frame.at.elapsed() >= Duration::from_millis(40));
+            let caller_ready = self
+                .caller
+                .front()
+                .is_some_and(|frame| force || frame.at.elapsed() >= Duration::from_millis(40));
+            let mic_ready = self
+                .microphone
+                .front()
+                .is_some_and(|frame| force || frame.at.elapsed() >= Duration::from_millis(40));
             let (left, right) = match (self.caller.front(), self.microphone.front()) {
-                (Some(_), Some(_)) => (self.caller.pop_front().unwrap().samples, self.microphone.pop_front().unwrap().samples),
-                (Some(_), None) if caller_ready => (self.caller.pop_front().unwrap().samples, vec![0; protocol::FRAME_SAMPLES]),
-                (None, Some(_)) if mic_ready => (vec![0; protocol::FRAME_SAMPLES], self.microphone.pop_front().unwrap().samples),
+                (Some(_), Some(_)) => (
+                    self.caller.pop_front().unwrap().samples,
+                    self.microphone.pop_front().unwrap().samples,
+                ),
+                (Some(_), None) if caller_ready => (
+                    self.caller.pop_front().unwrap().samples,
+                    vec![0; protocol::FRAME_SAMPLES],
+                ),
+                (None, Some(_)) if mic_ready => (
+                    vec![0; protocol::FRAME_SAMPLES],
+                    self.microphone.pop_front().unwrap().samples,
+                ),
                 _ => break,
             };
             let mut stereo = Vec::with_capacity(protocol::FRAME_SAMPLES * 4);
@@ -417,7 +720,9 @@ impl WavRecorder {
                 stereo.extend_from_slice(&caller.to_le_bytes());
                 stereo.extend_from_slice(&microphone.to_le_bytes());
             }
-            self.file.write_all(&stereo).map_err(|error| error.to_string())?;
+            self.file
+                .write_all(&stereo)
+                .map_err(|error| error.to_string())?;
             self.data_bytes = self.data_bytes.saturating_add(stereo.len() as u32);
         }
         Ok(())
@@ -426,13 +731,22 @@ impl WavRecorder {
     fn finish(&mut self) -> Result<(), String> {
         self.flush(true)?;
         let mut header = Vec::with_capacity(44);
-        header.extend_from_slice(b"RIFF"); header.extend_from_slice(&self.data_bytes.saturating_add(36).to_le_bytes());
-        header.extend_from_slice(b"WAVEfmt "); header.extend_from_slice(&16u32.to_le_bytes());
-        header.extend_from_slice(&1u16.to_le_bytes()); header.extend_from_slice(&2u16.to_le_bytes());
-        header.extend_from_slice(&16_000u32.to_le_bytes()); header.extend_from_slice(&64_000u32.to_le_bytes());
-        header.extend_from_slice(&4u16.to_le_bytes()); header.extend_from_slice(&16u16.to_le_bytes());
-        header.extend_from_slice(b"data"); header.extend_from_slice(&self.data_bytes.to_le_bytes());
-        self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.write_all(&header)).and_then(|_| self.file.flush())
+        header.extend_from_slice(b"RIFF");
+        header.extend_from_slice(&self.data_bytes.saturating_add(36).to_le_bytes());
+        header.extend_from_slice(b"WAVEfmt ");
+        header.extend_from_slice(&16u32.to_le_bytes());
+        header.extend_from_slice(&1u16.to_le_bytes());
+        header.extend_from_slice(&2u16.to_le_bytes());
+        header.extend_from_slice(&16_000u32.to_le_bytes());
+        header.extend_from_slice(&64_000u32.to_le_bytes());
+        header.extend_from_slice(&4u16.to_le_bytes());
+        header.extend_from_slice(&16u16.to_le_bytes());
+        header.extend_from_slice(b"data");
+        header.extend_from_slice(&self.data_bytes.to_le_bytes());
+        self.file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| self.file.write_all(&header))
+            .and_then(|_| self.file.flush())
             .map_err(|error| error.to_string())
     }
 }
@@ -452,13 +766,22 @@ fn spawn_reader(
     inputs: SyncSender<Input>,
     events: Events,
     stop: Arc<AtomicBool>,
+    secure_key: Option<[u8; 32]>,
 ) -> Result<JoinHandle<()>, String> {
     let buffer = Arc::clone(&playback.buffer);
     let rate = Arc::clone(&playback.rate);
     thread::Builder::new()
         .name("call-audio-downlink".into())
         .spawn(move || {
-            let result = read_phone(&mut link, &buffer, &rate, &inputs, &events, &stop);
+            let result = read_phone(
+                &mut link,
+                &buffer,
+                &rate,
+                &inputs,
+                &events,
+                &stop,
+                secure_key.as_ref(),
+            );
             if inputs.send(Input::PhoneGone(result)).is_err() {
                 log::debug!("logName=audioReaderFinishedAfterSession");
             }
@@ -473,13 +796,25 @@ fn read_phone(
     inputs: &SyncSender<Input>,
     events: &Events,
     stop: &AtomicBool,
+    secure_key: Option<&[u8; 32]>,
 ) -> Result<(), String> {
     let mut speaker_rate = 0;
     let mut to_speaker = Resampler::new(protocol::SAMPLE_RATE, protocol::SAMPLE_RATE);
     let mut converted = Vec::new();
-    let ended = |reason: String| if stop.load(Ordering::SeqCst) { Ok(()) } else { Err(reason) };
+    let ended = |reason: String| {
+        if stop.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(reason)
+        }
+    };
     loop {
-        match protocol::read_frame(link) {
+        let frame = if let Some(key) = secure_key {
+            protocol::read_secure_frame(link, key)
+        } else {
+            protocol::read_frame(link)
+        };
+        match frame {
             Ok(Some(Frame::Downlink(pcm))) => {
                 let current = rate.load(Ordering::SeqCst);
                 if current == 0 {
@@ -505,8 +840,12 @@ fn read_phone(
                     return Ok(());
                 }
             }
-            Ok(Some(Frame::Error(message))) => events(SessionEvent::Warning { message: explain_phone_error(&message) }),
-            Ok(Some(Frame::Status(status))) => log::debug!("logName=helperStatus, status={status:?}"),
+            Ok(Some(Frame::Error(message))) => events(SessionEvent::Warning {
+                message: explain_phone_error(&message),
+            }),
+            Ok(Some(Frame::Status(status))) => {
+                log::debug!("logName=helperStatus, status={status:?}")
+            }
             Ok(Some(_)) => {}
             Ok(None) => return ended("The phone ended the audio link.".to_owned()),
             Err(error) => return ended(format!("The audio link broke: {error}")),
@@ -515,17 +854,28 @@ fn read_phone(
 }
 
 fn rms(samples: &[f32]) -> f32 {
-    if samples.is_empty() { return 0.0; }
+    if samples.is_empty() {
+        return 0.0;
+    }
     (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
 fn explain_phone_error(message: &str) -> String {
     if let Some(detail) = message.strip_prefix("uplink:") {
-        format!("The caller can't hear the Mac: this phone won't take audio into calls ({}).", detail.trim())
+        format!(
+            "The caller can't hear the Mac: this phone won't take audio into calls ({}).",
+            detail.trim()
+        )
     } else if let Some(detail) = message.strip_prefix("downlink:") {
-        format!("The caller's voice can't be captured on this phone ({}).", detail.trim())
+        format!(
+            "The caller's voice can't be captured on this phone ({}).",
+            detail.trim()
+        )
     } else if let Some(detail) = message.strip_prefix("mute:") {
-        format!("The phone's own microphone couldn't be muted ({}).", detail.trim())
+        format!(
+            "The phone's own microphone couldn't be muted ({}).",
+            detail.trim()
+        )
     } else {
         format!("The phone helper reported: {message}")
     }
@@ -588,7 +938,15 @@ mod tests {
         };
         let (inputs, received) = mpsc::sync_channel(8);
         let events: Events = Arc::new(|_| {});
-        let reader = spawn_reader(link, &playback, inputs, events, Arc::new(AtomicBool::new(false))).unwrap();
+        let reader = spawn_reader(
+            link,
+            &playback,
+            inputs,
+            events,
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .unwrap();
         phone.join().unwrap();
         let mut seen = Vec::new();
         while let Ok(input) = received.recv_timeout(Duration::from_secs(2)) {

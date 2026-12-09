@@ -39,7 +39,10 @@ pub fn output_devices() -> Vec<SoundDevice> {
 
 fn describe(device: cpal::Device) -> Option<SoundDevice> {
     let id = device.id().ok()?.to_string();
-    Some(SoundDevice { id, name: device.to_string() })
+    Some(SoundDevice {
+        id,
+        name: device.to_string(),
+    })
 }
 
 pub(crate) struct OpenStream {
@@ -70,10 +73,17 @@ pub(crate) fn open_microphone(
         SampleFormat::F32 => input_stream::<f32>(&device, config, on_audio, on_error),
         SampleFormat::I16 => input_stream::<i16>(&device, config, on_audio, on_error),
         SampleFormat::I32 => input_stream::<i32>(&device, config, on_audio, on_error),
-        other => Err(format!("The microphone uses a sample format PhoneBridge can't read ({other}).")),
+        other => Err(format!(
+            "The microphone uses a sample format PhoneBridge can't read ({other})."
+        )),
     }?;
-    stream.play().map_err(|error| explain(&error, "microphone"))?;
-    Ok(OpenStream { _stream: stream, rate })
+    stream
+        .play()
+        .map_err(|error| explain(&error, "microphone"))?;
+    Ok(OpenStream {
+        _stream: stream,
+        rate,
+    })
 }
 
 pub(crate) fn open_speaker(
@@ -92,10 +102,15 @@ pub(crate) fn open_speaker(
         SampleFormat::F32 => output_stream::<f32>(&device, config, playout, on_error),
         SampleFormat::I16 => output_stream::<i16>(&device, config, playout, on_error),
         SampleFormat::I32 => output_stream::<i32>(&device, config, playout, on_error),
-        other => Err(format!("The speaker uses a sample format PhoneBridge can't write ({other}).")),
+        other => Err(format!(
+            "The speaker uses a sample format PhoneBridge can't write ({other})."
+        )),
     }?;
     stream.play().map_err(|error| explain(&error, "speaker"))?;
-    Ok(OpenStream { _stream: stream, rate })
+    Ok(OpenStream {
+        _stream: stream,
+        rate,
+    })
 }
 
 fn input_stream<T>(
@@ -116,7 +131,11 @@ where
             move |data: &[T], _| {
                 mono.clear();
                 mono.extend(data.chunks(channels).map(|frame| {
-                    frame.iter().map(|sample| f32::from_sample(*sample)).sum::<f32>() / frame.len() as f32
+                    frame
+                        .iter()
+                        .map(|sample| f32::from_sample(*sample))
+                        .sum::<f32>()
+                        / frame.len() as f32
                 }));
                 on_audio(&mono);
             },
@@ -168,7 +187,9 @@ fn pick(host: &cpal::Host, id: Option<&str>, direction: Direction) -> Result<cpa
         }
     }
     match direction {
-        Direction::Input => host.default_input_device().ok_or_else(|| "No microphone is available.".to_owned()),
+        Direction::Input => host
+            .default_input_device()
+            .ok_or_else(|| "No microphone is available.".to_owned()),
         Direction::Output => host
             .default_output_device()
             .ok_or_else(|| "No speaker or headset is available.".to_owned()),
