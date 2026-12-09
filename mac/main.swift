@@ -882,16 +882,12 @@ private struct AudioWaveform: View {
                         context.fill(area, with: shading(ribbon.color, ribbon.fill * (0.6 + signal)))
                     }
                     let style = StrokeStyle(lineWidth: lineWidth * ribbon.width, lineCap: .round, lineJoin: .round)
-                    // Glow only the ribbon strokes. A full-canvas bloom reads as a
-                    // visible rectangular tile in the compact floating call banner.
-                    let glow = lineWidth * (ribbon.isCore ? 1.2 : 2.2)
-                    context.drawLayer { layer in
-                        layer.addFilter(.shadow(color: ribbon.color.opacity(0.9), radius: glow, x: 0, y: 0))
-                        layer.stroke(topPath, with: shading(ribbon.color, ribbon.isCore ? 0.95 : 0.9), style: style)
-                        if !ribbon.isCore {
-                            let thin = StrokeStyle(lineWidth: lineWidth * ribbon.width * 0.8, lineCap: .round, lineJoin: .round)
-                            layer.stroke(bottomPath, with: shading(ribbon.color, 0.55), style: thin)
-                        }
+                    // Keep the Canvas fully transparent: draw only ribbon geometry
+                    // and fills, without a layer shadow that can appear as a tile.
+                    context.stroke(topPath, with: shading(ribbon.color, ribbon.isCore ? 0.95 : 0.9), style: style)
+                    if !ribbon.isCore {
+                        let thin = StrokeStyle(lineWidth: lineWidth * ribbon.width * 0.8, lineCap: .round, lineJoin: .round)
+                        context.stroke(bottomPath, with: shading(ribbon.color, 0.55), style: thin)
                     }
                 }
             }

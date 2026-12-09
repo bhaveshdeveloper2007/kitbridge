@@ -63,9 +63,9 @@ impl Via {
     /// Audio held back to ride out the link's jitter, in milliseconds.
     pub fn buffer_ms(self) -> u32 {
         match self {
-            Self::Usb => 80,
-            Self::Wifi | Self::Hotspot | Self::Address => 160,
-            Self::Tailscale => 220,
+            Self::Usb => 40,
+            Self::Wifi | Self::Hotspot | Self::Address => 80,
+            Self::Tailscale => 120,
         }
     }
 }
@@ -558,10 +558,10 @@ mod tests {
 
     #[test]
     fn buffers_more_on_slower_links() {
-        assert_eq!(Via::Usb.buffer_ms(), 80);
-        assert_eq!(Via::Wifi.buffer_ms(), 160);
-        assert_eq!(Via::Hotspot.buffer_ms(), 160);
-        assert_eq!(Via::Tailscale.buffer_ms(), 220);
+        assert_eq!(Via::Usb.buffer_ms(), 40);
+        assert_eq!(Via::Wifi.buffer_ms(), 80);
+        assert_eq!(Via::Hotspot.buffer_ms(), 80);
+        assert_eq!(Via::Tailscale.buffer_ms(), 120);
     }
 
     #[test]
