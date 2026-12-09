@@ -3,6 +3,19 @@
 # Do not restart after crashes: repeated relaunches can trigger macOS window-restoration alerts.
 set -euo pipefail
 APP="${1:?usage: install-app.sh path/to/Kitbridge.app}"
+# Preserve a readable recovery copy for LaunchAgent startup. Some existing Keychain ACLs
+# prompt for GUI approval and can otherwise block the phone listener before the app appears.
+KEY_FILE="$HOME/Library/Application Support/Kitbridge/key.hex"
+if [[ ! -s "$KEY_FILE" ]] && command -v security >/dev/null 2>&1; then
+  mkdir -p "$(dirname "$KEY_FILE")"
+  KEY_TMP=$(mktemp)
+  if security find-generic-password -s dev.harshkit.kitbridge.pairing -a shared-key -w 2>/dev/null | tr -d '\r\n' > "$KEY_TMP" \
+      && [[ $(wc -c < "$KEY_TMP" | tr -d ' ') == 64 ]] \
+      && [[ $(cat "$KEY_TMP") =~ ^[0-9a-f]{64}$ ]]; then
+    install -m 600 "$KEY_TMP" "$KEY_FILE"
+  fi
+  rm -f "$KEY_TMP"
+fi
 LA="$HOME/Library/LaunchAgents/com.harshkit.kitbridge.plist"
 launchctl bootout "gui/$(id -u)" "$LA" 2>/dev/null || true
 pkill -x Kitbridge || true

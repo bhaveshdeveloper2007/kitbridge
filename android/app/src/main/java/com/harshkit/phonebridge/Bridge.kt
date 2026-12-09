@@ -100,8 +100,8 @@ object Link {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, pairingWrappingKey())
         val encrypted = cipher.iv + cipher.doFinal(hex(value))
-        prefs.edit().putString("key_enc", Base64.encodeToString(encrypted, Base64.NO_WRAP))
-            .remove("key").apply()
+        check(prefs.edit().putString("key_enc", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .remove("key").commit()) { "pairing key could not be saved" }
     }.isSuccess
 
     @Synchronized private fun key(): SecretKeySpec? {
@@ -371,14 +371,15 @@ object Link {
             val kp = kpg.generateKeyPair()
             val myPub = kp.public.encoded.takeLast(32).toByteArray()
             val hn = ByteArray(12).also(rnd::nextBytes)
-            writeFrame(o, hn + aes(Cipher.ENCRYPT_MODE, key()!!, hn, myPub))
+            val pairingKey = key() ?: throw IOException("Pairing key couldn't be read from secure storage")
+            writeFrame(o, hn + aes(Cipher.ENCRYPT_MODE, pairingKey, hn, myPub))
             val f = readFrame(i, max = 1024) // handshake replies are tiny; a spoofed "Mac" can't make us allocate 32 MB
-            val macPub = aes(Cipher.DECRYPT_MODE, key()!!, f.copyOf(12), f.copyOfRange(12, f.size)) // throws if not our Mac
+            val macPub = aes(Cipher.DECRYPT_MODE, pairingKey, f.copyOf(12), f.copyOfRange(12, f.size)) // throws if not our Mac
             if (macPub.size != 32) throw IOException("bad handshake")
             val ka = javax.crypto.KeyAgreement.getInstance("XDH")
             ka.init(kp.private)
             ka.doPhase(java.security.KeyFactory.getInstance("XDH").generatePublic(java.security.spec.X509EncodedKeySpec(X25519_SPKI + macPub)), true)
-            val sk = hkdf(salt = key()!!.encoded, ikm = ka.generateSecret(), info = "phonebridge-v2".toByteArray() + myPub + macPub)
+            val sk = hkdf(salt = pairingKey.encoded, ikm = ka.generateSecret(), info = "phonebridge-v2".toByteArray() + myPub + macPub)
             var rx = 0L
 
             sendQ.submit { tx = 0; session = SecretKeySpec(sk, "AES"); out = o }.get()

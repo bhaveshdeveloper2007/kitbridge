@@ -8,6 +8,7 @@ import CryptoKit
 import Network
 import UserNotifications
 import Security
+import LocalAuthentication
 import Darwin
 
 // Wire format (same as the phone): u32 big-endian length, then nonce(12) + AES-256-GCM ciphertext + tag(16).
@@ -24,21 +25,34 @@ let dir: URL = {
 let keyFile = dir.appendingPathComponent("key.hex")
 
 func loadKeyHex() -> String {
+    // Prefer the permission-restricted recovery copy. Some macOS keychain ACLs can block a
+    // background LaunchAgent while prompting for access, before the phone listener starts.
+    if let recovery = try? String(contentsOf: keyFile, encoding: .utf8),
+       recovery.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil {
+        return recovery
+    }
+    let keychainContext = LAContext()
+    keychainContext.interactionNotAllowed = true
     let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: "dev.harshkit.kitbridge.pairing",
                                 kSecAttrAccount as String: "shared-key",
                                 kSecReturnData as String: true,
-                                kSecMatchLimit as String: kSecMatchLimitOne]
+                                kSecMatchLimit as String: kSecMatchLimitOne,
+                                kSecUseAuthenticationContext as String: keychainContext]
     var result: CFTypeRef?
-    if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+    let keychainStatus = SecItemCopyMatching(query as CFDictionary, &result)
+    if keychainStatus == errSecSuccess,
        let data = result as? Data, let value = String(data: data, encoding: .utf8),
        value.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil { return value }
 
     // Import an existing installation's key before retiring the old private file.
-    if let legacy = try? String(contentsOf: keyFile, encoding: .utf8),
-       legacy.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil {
-        if saveKeyHexToKeychain(legacy) { try? FileManager.default.removeItem(at: keyFile) }
-        return legacy
+    guard keychainStatus == errSecItemNotFound else {
+        log("pairing key unavailable: macOS Keychain denied non-interactive access and no recovery key exists")
+        let value = SymmetricKey(size: .bits256).withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? Data(value.utf8).write(to: keyFile, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyFile.path)
+        return value
     }
     let hex = SymmetricKey(size: .bits256).withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
     if !saveKeyHexToKeychain(hex) {
@@ -56,7 +70,7 @@ func saveKeyHexToKeychain(_ value: String) -> Bool {
                                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                                kSecValueData as String: Data(value.utf8)]
     let status = SecItemAdd(item as CFDictionary, nil)
-    return status == errSecSuccess || status == errSecDuplicateItem
+    return status == errSecSuccess
 }
 
 /// Apple's login framework is private and may change. Check both entry points and the
