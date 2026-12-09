@@ -2225,7 +2225,28 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         case "history":
             if j["kind"] as? String == "calls" { receiveRecentCalls(j["items"], source: j["source"] as? String) }
         case "callacted":
-            if j["ok"] as? Bool != true, (j["id"] as? String) == call.id { call.pending = "Couldn't reach the phone's call buttons" }
+            if (j["id"] as? String) == call.id {
+                let action = j["act"] as? String ?? ""
+                if j["ok"] as? Bool == true, action == "answer", call.state == "ringing" {
+                    // Hide Accept/Decline as soon as Android acknowledges the answer request.
+                    // The authoritative Telecom active event follows asynchronously.
+                    call.state = "active"
+                    call.can = ["hangup"]
+                    call.pending = "Answering on your phone…"
+                    call.since = Date()
+                    stopRing()
+                    let answeredCallID = call.id
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                        guard let self, self.call.id == answeredCallID,
+                              self.call.state == "active", self.call.pending == "Answering on your phone…" else { return }
+                        self.call.pending = ""
+                        self.refresh()
+                    }
+                } else if j["ok"] as? Bool != true {
+                    call.pending = "Couldn't reach the phone's call buttons"
+                }
+                refresh()
+            }
         case "call_audio_route":
             if let route = j["route"] as? String { setCallAudioRoute(route) }
         case "dialed":
