@@ -710,7 +710,9 @@ private struct KitbridgeDashboard: View {
             Text(call.name.ifEmpty("Unknown caller")).font(.title.weight(.semibold))
             Text(call.state == "ringing" ? "Incoming call · \(call.callerNumber)" : call.state == "dialing" ? "Calling… · Connected via \(model.phone.ifEmpty("phone"))" : call.held ? "On hold · Connected via \(model.phone.ifEmpty("phone"))" : "\(call.audioLive ? call.since.map { callDuration($0, now: timeNow) } ?? "00:00" : "Connecting audio…") · Connected via \(model.phone.ifEmpty("phone"))")
                 .font(.subheadline).foregroundStyle(.secondary)
-            if call.audioLive { AudioWaveform(level: CGFloat(call.audioLevel)).frame(width: 240, height: 48) }
+            // Keep the waveform mounted for the whole call. Audio may briefly go quiet
+            // or the helper can reconnect; the view settles to its quiet baseline then.
+            AudioWaveform(level: CGFloat(call.audioLive ? call.audioLevel : 0)).frame(width: 240, height: 48)
             if call.state != "ringing" {
                 HStack(spacing: 16) {
                     callControl("circle.grid.3x3.fill", title: "Keypad", selected: false) { NotificationCenter.default.post(name: Notification.Name("KitbridgeShowKeypad"), object: nil) }
@@ -996,7 +998,7 @@ private struct CallView: View {
             .frame(maxWidth: 150, alignment: .leading)
             Spacer(minLength: 6)
             if m.state == "active" || m.state == "holding" {
-                if m.audioLive { AudioWaveform(level: CGFloat(m.audioLevel)).frame(width: 68, height: 32) }
+                AudioWaveform(level: CGFloat(m.audioLive ? m.audioLevel : 0)).frame(width: 68, height: 32)
                 if dashboard.audioRoute == "mac" {
                     round(m.macMicMuted ? "mic.slash.fill" : "mic.fill", m.macMicMuted ? .gray : .white,
                           m.macMicMuted ? "Unmute Mac microphone" : "Mute Mac microphone") { toggleMic() }
