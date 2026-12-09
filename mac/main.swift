@@ -687,7 +687,7 @@ private struct KitbridgeDashboard: View {
                 Label("Set up Wi-Fi fallback using USB", systemImage: "wifi")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(KitbridgeActionStyle(tint: .mint))
-            Text("Connect the phone by USB and allow USB debugging once. This enables a direct ADB fallback when a Wi-Fi network hides wireless-debugging discovery. The phone and Mac still need to reach each other on that network.")
+            Text("Connect the phone by USB, enable USB debugging, and allow this Mac. This enables ADB over Wi-Fi on port 5555, so you can turn off the separate Wireless debugging toggle. Keep USB debugging enabled and use a trusted Wi-Fi network; repeat setup after the phone or ADB restarts. The phone and Mac must still be able to reach each other.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if !model.callAudioSetupStatus.isEmpty {
                 Text(model.callAudioSetupStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)

@@ -22,7 +22,7 @@ fn run() -> Result<(), String> {
         } else {
             setup.addresses.join(", ")
         };
-        println!("SETUP Wireless call audio enabled on port 5555. Phone address: {addresses}. Keep Wireless debugging enabled.");
+        println!("SETUP Wi-Fi ADB enabled on port 5555. Phone address: {addresses}. Wireless debugging may now be turned off. Keep USB debugging enabled; repeat this setup after the phone restarts or ADB restarts. Use only on a trusted Wi-Fi network.");
         return Ok(());
     }
     // The phone may already be talking to Kitbridge over Wi-Fi while ADB has

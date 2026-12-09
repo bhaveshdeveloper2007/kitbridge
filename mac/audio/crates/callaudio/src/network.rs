@@ -178,8 +178,9 @@ fn usb(devices: &[AdbDevice]) -> Result<Target, String> {
             .to_owned());
     }
     Err(
-        "No phone on USB. Plug it in with a cable and turn on USB debugging \
-         (Settings › Developer options)."
+        "No phone on USB. Mac call audio needs an authorized Android debugging connection. Turn on Wireless debugging, \
+         or connect the phone by USB with USB debugging enabled and choose Kitbridge Settings › \
+         Set up Wi-Fi fallback using USB. With both connections off, Android keeps cellular call audio on the phone."
             .to_owned(),
     )
 }
@@ -210,8 +211,9 @@ fn wifi(adb: &Adb, devices: &[AdbDevice], saved: Option<&str>) -> Result<Target,
         Err(error) => log::warn!("logName=mdnsLookupFailed, error={error}"),
     }
     Err(last_error.unwrap_or_else(|| {
-        "No wireless-debugging address for the phone yet. Enable and pair Wireless debugging \
-         in Android Settings, then keep the phone and Mac on the same Wi-Fi."
+        "No Android debugging connection found. Enable paired Wireless debugging, or connect once by USB \
+         and choose Kitbridge Settings › Set up Wi-Fi fallback using USB. The phone and Mac must be able \
+         to reach each other on the current network."
             .to_owned()
     }))
 }
