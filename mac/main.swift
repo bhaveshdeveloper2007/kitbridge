@@ -1284,6 +1284,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         dashboard.battery = battery
         dashboard.charging = charging
         dashboard.contacts = dashboardEntries()
+        dashboard.audioRoute = callAudioRoute
         dashboard.audioEnabled = callAudioEnabled
         dashboard.macMicMuted = macMicMuted
         dashboard.clipboardEnabled = syncClipboard
