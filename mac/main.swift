@@ -1633,11 +1633,19 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         } else { call.since = nil }
         log("call \(state) from \(call.app); shape \((j["shape"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? "-")")
         if call.state == "ringing" { startRing() } else { stopRing() }
-        if call.state == "active" && audioProcess == nil {
-            audioRetryCount = 0
-            audioRetryWorkItem?.cancel()
-            send(["t": "call_audio_route", "route": callAudioRoute])
+        if callAudioRoute == "mac" && ["ringing", "dialing"].contains(call.state) && audioProcess == nil {
+            // Bring up ADB and the phone-side audio bridge before the call is answered or connects.
+            // Starting only after `active` can miss the first part of the call while app_process boots.
+            send(["t": "call_audio_route", "route": "mac"])
             startCallAudio()
+        }
+        if call.state == "active" {
+            if audioProcess == nil {
+                audioRetryCount = 0
+                audioRetryWorkItem?.cancel()
+                startCallAudio()
+            }
+            send(["t": "call_audio_route", "route": callAudioRoute])
         }
         presentCallPanel()
     }

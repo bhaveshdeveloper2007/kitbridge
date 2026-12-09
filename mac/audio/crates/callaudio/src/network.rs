@@ -238,9 +238,10 @@ fn tailscale(adb: &Adb, devices: &[AdbDevice]) -> Result<Target, String> {
 
 fn automatic(adb: &Adb, devices: &[AdbDevice], prefs: &ConnectionPrefs) -> Result<Target, String> {
     let mut devices = devices.to_vec();
-    if let Ok(target) = usb(&devices) {
-        return Ok(target);
-    }
+    let usb_failure = match usb(&devices) {
+        Ok(target) => return Ok(target),
+        Err(reason) => reason,
+    };
     // ADB keeps the last Wi-Fi transport in its server after a network change.
     // Clear an offline transport before looking up the phone on its new subnet.
     if !devices.iter().any(|device| !device.usb && device.is_ready())
@@ -283,12 +284,7 @@ fn automatic(adb: &Adb, devices: &[AdbDevice], prefs: &ConnectionPrefs) -> Resul
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| {
-        "Couldn't find the phone over Wi-Fi. Enable and pair Wireless debugging on the phone, \
-         or connect it to this Mac with USB. Some Wi-Fi networks block device discovery; use \
-         the USB setup in Kitbridge Settings to enable a direct wireless fallback."
-            .to_owned()
-    }))
+    Err(last_error.unwrap_or(usb_failure))
 }
 
 /// Connects adb to `address` (or reuses a live connection) and waits for the
