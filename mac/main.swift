@@ -839,11 +839,6 @@ private struct AudioWaveform: View {
                 let sampleCount = max(2, Int(ceil(w / 1.5)))
                 context.blendMode = .plusLighter
 
-                let bloomColor = Color(red: 110.0/255, green: 190.0/255, blue: 255.0/255)
-                let bloom = Gradient(colors: [bloomColor.opacity(0.14 + 0.34 * signal), bloomColor.opacity(0)])
-                context.fill(Path(CGRect(origin: .zero, size: size)), with: .radialGradient(
-                    bloom, center: CGPoint(x: size.width / 2, y: size.height / 2), startRadius: 0, endRadius: size.width * 0.5))
-
                 func shading(_ color: Color, _ opacity: Double) -> GraphicsContext.Shading {
                     .linearGradient(Gradient(stops: [
                         .init(color: color.opacity(0), location: 0),
@@ -887,7 +882,9 @@ private struct AudioWaveform: View {
                         context.fill(area, with: shading(ribbon.color, ribbon.fill * (0.6 + signal)))
                     }
                     let style = StrokeStyle(lineWidth: lineWidth * ribbon.width, lineCap: .round, lineJoin: .round)
-                    let glow = lineWidth * (ribbon.isCore ? 1.5 : 4)
+                    // Glow only the ribbon strokes. A full-canvas bloom reads as a
+                    // visible rectangular tile in the compact floating call banner.
+                    let glow = lineWidth * (ribbon.isCore ? 1.2 : 2.2)
                     context.drawLayer { layer in
                         layer.addFilter(.shadow(color: ribbon.color.opacity(0.9), radius: glow, x: 0, y: 0))
                         layer.stroke(topPath, with: shading(ribbon.color, ribbon.isCore ? 0.95 : 0.9), style: style)
