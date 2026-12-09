@@ -833,13 +833,6 @@ private struct AudioWaveform: View {
                 let coreWidth = max(0.7, size.height / 29)
                 let sampleCount = min(100, max(32, Int(size.width * 0.45)))
 
-                // Faint center bloom makes the overlapping ribbons read as one liquid glass wave.
-                let glowRect = CGRect(x: size.width * 0.18, y: mid - size.height * 0.22,
-                                      width: size.width * 0.64, height: size.height * 0.44)
-                context.addFilter(.blur(radius: max(2, size.height * 0.10)))
-                context.fill(Path(ellipseIn: glowRect), with: .color(Color.cyan.opacity(0.08 + Double(signal) * 0.15)))
-                context.addFilter(.blur(radius: 0))
-
                 for ribbon in ribbons {
                     var upper = Path()
                     var lower = Path()
@@ -876,10 +869,12 @@ private struct AudioWaveform: View {
                         Gradient(colors: [ribbon.color.opacity(0.025), ribbon.color.opacity(0.19 + Double(signal) * 0.12), ribbon.color.opacity(0.025)]),
                         startPoint: CGPoint(x: 0, y: mid), endPoint: CGPoint(x: size.width, y: mid)))
 
-                    context.addFilter(.shadow(color: ribbon.color.opacity(0.26 + Double(signal) * 0.24), radius: max(1, size.height * 0.07)))
-                    context.stroke(upper, with: .color(ribbon.color.opacity(0.74)), lineWidth: coreWidth * ribbon.width)
-                    context.stroke(lower, with: .color(ribbon.color.opacity(0.48)), lineWidth: coreWidth * ribbon.width * 0.72)
-                    context.addFilter(.blur(radius: 0))
+                    // Keep the strands crisp at banner scale; only a restrained halo sits behind them.
+                    var halo = context
+                    halo.addFilter(.shadow(color: ribbon.color.opacity(0.16 + Double(signal) * 0.12), radius: max(0.8, size.height * 0.025)))
+                    halo.stroke(upper, with: .color(ribbon.color.opacity(0.34)), lineWidth: coreWidth * ribbon.width * 1.25)
+                    context.stroke(upper, with: .color(ribbon.color.opacity(0.88)), lineWidth: coreWidth * ribbon.width * 0.82)
+                    context.stroke(lower, with: .color(ribbon.color.opacity(0.62)), lineWidth: coreWidth * ribbon.width * 0.62)
                 }
 
                 // A narrow white highlight gives the layered colors a glass-like center.
@@ -892,12 +887,9 @@ private struct AudioWaveform: View {
                     let point = CGPoint(x: x, y: mid + ripple)
                     if index == 0 { core.move(to: point) } else { core.addLine(to: point) }
                 }
-                context.addFilter(.shadow(color: .white.opacity(0.55), radius: max(1, size.height * 0.09)))
-                context.stroke(core, with: .color(.white.opacity(0.70 + Double(signal) * 0.20)), lineWidth: max(0.7, coreWidth * 0.65))
-                context.addFilter(.blur(radius: 0))
+                context.stroke(core, with: .color(.white.opacity(0.78 + Double(signal) * 0.18)), lineWidth: max(0.65, coreWidth * 0.48))
             }
         }
-        .drawingGroup(opaque: false, colorMode: .linear)
         .accessibilityLabel("Live call audio level")
     }
 }
