@@ -179,6 +179,12 @@ fn usb(devices: &[AdbDevice]) -> Result<Target, String> {
 }
 
 fn wifi(adb: &Adb, devices: &[AdbDevice], saved: Option<&str>) -> Result<Target, String> {
+    // Reuse a Wireless debugging transport that has already been paired and
+    // connected. Its TLS port is assigned by Android and may not be visible
+    // through mDNS on routers that filter multicast traffic.
+    if let Some(target) = connected_wifi(devices) {
+        return Ok(target);
+    }
     let mut last_error = None;
     if let Some(address) = saved {
         match reach(adb, devices, address, Via::Wifi) {
@@ -202,6 +208,13 @@ fn wifi(adb: &Adb, devices: &[AdbDevice], saved: Option<&str>) -> Result<Target,
          in Android Settings, then keep the phone and Mac on the same Wi-Fi."
             .to_owned()
     }))
+}
+
+fn connected_wifi(devices: &[AdbDevice]) -> Option<Target> {
+    devices
+        .iter()
+        .find(|device| !device.usb && device.is_ready())
+        .map(|device| Target { serial: device.serial.clone(), via: Via::Wifi })
 }
 
 fn hotspot(adb: &Adb, devices: &[AdbDevice]) -> Result<Target, String> {
@@ -500,5 +513,19 @@ mod tests {
         assert!(usb(&[unauthorized]).unwrap_err().contains("Allow"));
         let ready = AdbDevice { serial: "10BF".into(), state: "device".into(), model: None, usb: true };
         assert_eq!(usb(&[ready]).unwrap(), Target { serial: "10BF".into(), via: Via::Usb });
+    }
+
+    #[test]
+    fn wifi_uses_an_existing_paired_wireless_debugging_transport() {
+        let wireless = AdbDevice {
+            serial: "10.0.0.42:37123".into(),
+            state: "device".into(),
+            model: Some("Pixel 8 Pro".into()),
+            usb: false,
+        };
+        assert_eq!(
+            connected_wifi(&[wireless]).unwrap(),
+            Target { serial: "10.0.0.42:37123".into(), via: Via::Wifi }
+        );
     }
 }
