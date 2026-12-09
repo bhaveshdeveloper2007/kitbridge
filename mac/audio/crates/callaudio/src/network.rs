@@ -288,18 +288,30 @@ fn automatic(adb: &Adb, devices: &[AdbDevice], prefs: &ConnectionPrefs) -> Resul
             Err(error) => log::warn!("logName=staleAdbRecoveryFailed, error={error}"),
         }
     }
-    let router = wifi_router();
-    if let Some(device) = devices.iter().find(|d| !d.usb && d.is_ready()) {
-        let via = classify(&device.serial, router.as_deref());
+    // Calls arrive over the authenticated Kitbridge connection, so the Mac
+    // already knows the phone's current Wi-Fi address. Reuse that live ADB
+    // transport before invoking network discovery (mDNS/router/VPN checks can
+    // be slow or filtered on some Wi-Fi networks).
+    if let Some(device) = connected_wifi(&devices) {
+        let via = classify(&device.serial, None);
         return Ok(Target {
-            serial: device.serial.clone(),
+            serial: device.serial,
             via,
         });
     }
-    let mut candidates: Vec<(String, Via)> = Vec::new();
-    if let Some(saved) = &prefs.wifi_address {
-        candidates.push((saved.clone(), Via::Wifi));
+    if let Some(saved) = prefs.wifi_address.as_deref() {
+        if answers(saved) {
+            match reach(adb, &devices, saved, Via::Wifi) {
+                Ok(target) => return Ok(target),
+                Err(error) => log::debug!("logName=savedPhoneAddressFailed, error={error}"),
+            }
+        }
     }
+
+    // Only use system network and VPN discovery after trying the phone that
+    // Kitbridge is actively connected to.
+    let router = wifi_router();
+    let mut candidates: Vec<(String, Via)> = Vec::new();
     if let Ok(addresses) = adb.mdns_addresses() {
         candidates.extend(addresses.into_iter().map(|address| (address, Via::Wifi)));
     }

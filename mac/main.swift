@@ -1054,9 +1054,8 @@ private struct CallView: View {
         case "active" where m.held: return "On hold · connected via phone"
         case "active" where !m.audioLive:
             let status = m.audioStatus.trimmingCharacters(in: .whitespacesAndNewlines)
-            if status.isEmpty || status == "Connecting Mac audio…" || status == "Finding the phone…" || status.hasPrefix("Connecting over ") {
-                return "Connecting audio…"
-            }
+            if status.isEmpty || status == "Connecting Mac audio…" { return "Connecting audio…" }
+            if status == "Finding the phone…" { return "Finding your phone…" }
             return status
         default:
             guard let s = m.since else { return m.app == "Phone" ? "On call" : "On \(m.app) call" }
