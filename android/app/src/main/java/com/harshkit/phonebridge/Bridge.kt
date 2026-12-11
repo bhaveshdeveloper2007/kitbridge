@@ -749,17 +749,23 @@ class BridgeService : NotificationListenerService() {
         val simRinging = ringingNow && runCatching {
             @Suppress("DEPRECATION") getSystemService(android.telephony.TelephonyManager::class.java).callState == android.telephony.TelephonyManager.CALL_STATE_RINGING
         }.getOrDefault(false)
+        // The SIM state listener uses a single stable ID. Reuse it for the
+        // system dialer's call notification too, so Answer acknowledgements,
+        // ringing updates, and the later OFFHOOK update refer to the same call.
+        val phoneStateCall = ringingNow && !KitbridgeInCallService.roleHeld(this)
+        val callId = if (phoneStateCall) PHONE_CALL_ID else sbn.key
         val state = when {
             simRinging || type == 1 || type == 3 || text.contains("incoming", true) || (answer != null && hangup == null) -> "ringing"
             listOf("calling", "dial", "connecting", "ringing").any { text.contains(it, true) } -> "dialing"
             else -> "active"
         }
         Calls.remember(sbn.key, answer, decline, hangup, telecom = ringingNow)
+        if (phoneStateCall) Calls.remember(PHONE_CALL_ID, answer, decline, hangup, telecom = true)
         if (live && state == "ringing") {
             Link.bump("calls")
         }
         android.util.Log.i("Kitbridge", "Call $state ($app)")
-        val j = JSONObject().put("t", "call").put("id", sbn.key).put("state", state).put("app", app).put("pkg", sbn.packageName)
+        val j = JSONObject().put("t", "call").put("id", callId).put("state", state).put("app", app).put("pkg", sbn.packageName)
             .put("name", callerName ?: title.ifEmpty { app }).put("number", callerNumber ?: "").put("detail", text)
             .put("since", if (state == "active" && n.`when` > 0) n.`when` else 0L)
             .put("can", org.json.JSONArray().apply {
