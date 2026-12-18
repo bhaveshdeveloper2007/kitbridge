@@ -1386,8 +1386,9 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                                      accessibilityDescription: "LumaLink")
         item.button?.contentTintColor = onCall ? .systemGreen : nil
         let m = NSMenu()
-        let open = m.addItem(withTitle: "Open Kitbridge", action: #selector(openMainWindow), keyEquivalent: "o")
+        let open = m.addItem(withTitle: "Open LumaLink", action: #selector(openMainWindow), keyEquivalent: "o")
         open.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
+        open.attributedTitle = NSAttributedString(string: "Open LumaLink", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.controlAccentColor])
         let card = NSMenuItem()
         let host = NSHostingView(rootView: DeviceCard(name: phone.isEmpty ? "Phone" : phone, connected: conn != nil,
                                                       battery: battery, charging: charging, onCall: callPanel != nil, version: phoneVersion))
@@ -1401,7 +1402,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         let dial = m.addItem(withTitle: "Call a Number…", action: #selector(askNumber), keyEquivalent: "")
         dial.image = NSImage(systemSymbolName: "phone", accessibilityDescription: nil)
         dial.isEnabled = conn != nil
-        let def = m.addItem(withTitle: "Use Kitbridge for Phone Links", action: #selector(claimTel), keyEquivalent: "")
+        let def = m.addItem(withTitle: "Use LumaLink for Phone Links", action: #selector(claimTel), keyEquivalent: "")
         def.state = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "tel:1")!)?.lastPathComponent == "Kitbridge.app" ? .on : .off
         m.addItem(.separator())
         if let ip = localIPv4() {
@@ -1414,6 +1415,13 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         if alertsOff { m.addItem(withTitle: "⚠ Turn on notifications…", action: #selector(openAlertSettings), keyEquivalent: "") }
         m.addItem(.separator())
         m.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        // Give the native menu a more intentional glass hierarchy: accent the
+        // primary action, soften utility rows, and keep status text legible.
+        for row in m.items where row.isSeparatorItem == false {
+            if row.attributedTitle == nil {
+                row.attributedTitle = NSAttributedString(string: row.title, attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium), .foregroundColor: NSColor.labelColor])
+            }
+        }
         m.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
         item.menu = m
     }
