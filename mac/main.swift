@@ -316,6 +316,7 @@ private struct KitbridgeDashboard: View {
     @State private var callSearch = ""
     @State private var callFilter = "All"
     @State private var selectedContactKey: String?
+    @State private var hoveredSection: AppSection?
     let call: CallModel
     let onSync: () -> Void
     let onAudio: () -> Void
@@ -384,7 +385,7 @@ private struct KitbridgeDashboard: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .id(section)
-            .transition(.identity)
+            .transition(reduceMotion ? .identity : .opacity)
             }
             .clipped()
             .background(LinearGradient(colors: [Color(red: 0.075, green: 0.15, blue: 0.21), Color(red: 0.04, green: 0.061, blue: 0.12), Color(red: 0.11, green: 0.09, blue: 0.21)], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -440,6 +441,12 @@ private struct KitbridgeDashboard: View {
                                     .fill(LinearGradient(colors: [.mint.opacity(0.24), .blue.opacity(0.13)], startPoint: .leading, endPoint: .trailing))
                                     .matchedGeometryEffect(id: "selected-navigation", in: navigationSelection)
                             }
+                            if hoveredSection == item && section != item && !reduceMotion {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(.white.opacity(0.075))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.18), lineWidth: 1))
+                                    .matchedGeometryEffect(id: "hover-navigation", in: navigationSelection, isSource: true)
+                            }
                         }
                         .overlay {
                             if section == item {
@@ -448,6 +455,11 @@ private struct KitbridgeDashboard: View {
                         }
                         .foregroundStyle(section == item ? Color.mint : Color.white.opacity(0.68))
                         .contentShape(Rectangle())
+                        .onHover { inside in
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.86)) {
+                                hoveredSection = inside ? item : nil
+                            }
+                        }
                     }.buttonStyle(.plain)
                 }
             }.padding(.horizontal, 10)
