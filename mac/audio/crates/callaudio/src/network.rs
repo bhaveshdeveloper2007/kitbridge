@@ -63,8 +63,10 @@ impl Via {
     /// Audio held back to ride out the link's jitter, in milliseconds.
     pub fn buffer_ms(self) -> u32 {
         match self {
-            Self::Usb => 40,
-            Self::Wifi => 40,
+            // Call audio arrives as 20 ms packets. Two packets are too tight
+            // when Android's capture thread or Wi-Fi delivery jitters briefly;
+            // three packets smooth those gaps without a large latency penalty.
+            Self::Usb | Self::Wifi => 60,
             Self::Hotspot | Self::Address => 80,
             Self::Tailscale => 120,
         }
@@ -571,8 +573,8 @@ mod tests {
 
     #[test]
     fn buffers_more_on_slower_links() {
-        assert_eq!(Via::Usb.buffer_ms(), 40);
-        assert_eq!(Via::Wifi.buffer_ms(), 40);
+        assert_eq!(Via::Usb.buffer_ms(), 60);
+        assert_eq!(Via::Wifi.buffer_ms(), 60);
         assert_eq!(Via::Hotspot.buffer_ms(), 80);
         assert_eq!(Via::Tailscale.buffer_ms(), 120);
     }
