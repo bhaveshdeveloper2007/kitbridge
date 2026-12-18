@@ -438,7 +438,11 @@ private struct KitbridgeDashboard: View {
                         .background {
                             if section == item {
                                 RoundedRectangle(cornerRadius: 10)
-                                    .fill(LinearGradient(colors: [.white.opacity(0.10), .cyan.opacity(0.055), .blue.opacity(0.035)], startPoint: .leading, endPoint: .trailing))
+                                    .fill(.ultraThinMaterial.opacity(0.78))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .fill(LinearGradient(colors: [.white.opacity(0.16), .clear, .cyan.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                    }
                                     .matchedGeometryEffect(id: "selected-navigation", in: navigationSelection)
                             }
                             if hoveredSection == item && section != item && !reduceMotion {
@@ -450,7 +454,7 @@ private struct KitbridgeDashboard: View {
                         }
                         .overlay {
                             if section == item {
-                                RoundedRectangle(cornerRadius: 10).strokeBorder(.mint.opacity(0.18), lineWidth: 1)
+                                RoundedRectangle(cornerRadius: 10).strokeBorder(LinearGradient(colors: [.white.opacity(0.52), .cyan.opacity(0.46), .purple.opacity(0.38)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
                             }
                         }
                         .foregroundStyle(section == item ? Color.mint : Color.white.opacity(0.68))
