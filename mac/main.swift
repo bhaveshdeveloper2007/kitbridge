@@ -670,23 +670,28 @@ private struct KitbridgeDashboard: View {
                 .lineLimit(1).minimumScaleFactor(0.65).frame(height: 48)
             Text(addingCall ? "Enter a second number, then merge the calls" : !call.id.isEmpty ? (call.advancedControls && call.can.contains("dtmf") ? "Call in progress · tones sent to phone" : "Enable advanced call controls on phone for tones") : model.connected ? "Calling from \(model.phone.ifEmpty("your phone"))" : "Phone disconnected")
                 .font(.caption).foregroundStyle(.secondary)
-            if let match = model.contacts.first(where: { contact in
+            let matches = model.contacts.filter { contact in
                 let typed = dialDigits.filter(\.isNumber)
-                let number = contact.dial.filter(\.isNumber)
-                return typed.count >= 3 && number.contains(typed)
-            }) {
-                HStack(spacing: 10) {
-                    ContactAvatar(name: match.name, photo: match.photo, size: 32)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(match.name).font(.subheadline.weight(.semibold))
-                        Text(match.dial).font(.caption).foregroundStyle(.secondary)
+                return typed.count >= 3 && contact.dial.filter(\.isNumber).contains(typed)
+            }.prefix(3)
+            if !matches.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(Array(matches)) { match in
+                        HStack(spacing: 10) {
+                            ContactAvatar(name: match.name, photo: match.photo, size: 30)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(match.name).font(.subheadline.weight(.semibold))
+                                Text(match.dial).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption).foregroundStyle(.mint)
+                        }.padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.mint.opacity(0.08), in: Capsule())
+                            .overlay(Capsule().stroke(.mint.opacity(0.20)))
+                            .contentShape(Capsule())
+                            .onTapGesture { dialDigits = match.dial.filter(\.isNumber) }
                     }
-                    Spacer()
-                    Text("MATCH").font(.caption2.weight(.bold)).foregroundStyle(.mint)
-                }.padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(.mint.opacity(0.10), in: Capsule())
-                    .overlay(Capsule().stroke(.mint.opacity(0.25)))
-                    .onTapGesture { dialDigits = match.dial.filter(\.isNumber) }
+                }.frame(maxWidth: 360)
             }
             VStack(spacing: 9) {
                 ForEach(Array(keypad.enumerated()), id: \.offset) { _, row in
@@ -709,7 +714,7 @@ private struct KitbridgeDashboard: View {
                 Color.clear.frame(width: 40, height: 40)
             }.padding(.top, 4)
             Spacer(minLength: 0)
-        }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.padding(.top, 30).padding(.horizontal, 28).frame(maxWidth: .infinity, maxHeight: .infinity)
         VStack(alignment: .leading, spacing: 12) {
             Text("RECENT").font(.caption.weight(.bold)).foregroundStyle(.secondary)
             ForEach(Array(groupedRecentCalls.prefix(6))) { group in
