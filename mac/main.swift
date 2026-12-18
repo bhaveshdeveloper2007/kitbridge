@@ -315,6 +315,7 @@ private struct KitbridgeDashboard: View {
     @Namespace private var navigationSelection
     @State private var callSearch = ""
     @State private var callFilter = "All"
+    @State private var selectedContactKey: String?
     let call: CallModel
     let onSync: () -> Void
     let onAudio: () -> Void
@@ -728,6 +729,7 @@ private struct KitbridgeDashboard: View {
     }
 
     private var contactsScreen: some View {
+        HStack(spacing: 0) {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -751,11 +753,36 @@ private struct KitbridgeDashboard: View {
                             Spacer()
                             Button { onContactCall(entry) } label: { Image(systemName: "phone.fill").frame(width: 36, height: 34) }
                                 .buttonStyle(KitbridgeActionStyle(tint: .mint)).disabled(!model.connected || !call.id.isEmpty)
-                        }.padding(9).background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+                        }.padding(9).background(selectedContactKey == entry.key ? .mint.opacity(0.10) : .white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(selectedContactKey == entry.key ? .mint.opacity(0.55) : .white.opacity(0.06)))
+                            .contentShape(Rectangle()).onTapGesture { selectedContactKey = entry.key }
                     }
                 }
             }
-        }.padding(26)
+        }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity)
+        Divider().overlay(.white.opacity(0.08))
+        contactDetailPanel
+        }
+    }
+
+    private var contactDetailPanel: some View {
+        let selected = filteredContacts.first(where: { $0.key == selectedContactKey }) ?? filteredContacts.first
+        return VStack(spacing: 14) {
+            if let selected {
+                ContactAvatar(name: selected.name, photo: selected.photo, size: 86)
+                Text(selected.name).font(.title2.bold())
+                Text("+91 · (selected.dial.suffix(8)) · Mobile").font(.caption).foregroundStyle(.secondary)
+                Button { onContactCall(selected) } label: { Label("Call", systemImage: "phone.fill").frame(width: 150) }
+                    .buttonStyle(KitbridgeActionStyle(tint: .mint)).disabled(!model.connected || !call.id.isEmpty)
+                HStack { Text("Mobile"); Spacer(); Text(selected.dial).foregroundStyle(.secondary) }
+                    .font(.caption).padding(12).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                Spacer()
+                Label(model.connected ? "Synced · \(model.contacts.count) contacts" : "Phone offline", systemImage: model.connected ? "checkmark" : "wifi.slash")
+                    .font(.caption).foregroundStyle(model.connected ? .mint : .secondary)
+            } else {
+                ContentUnavailableView("Select a contact", systemImage: "person.crop.circle")
+            }
+        }.padding(22).frame(minWidth: 250, idealWidth: 250, maxWidth: 250, maxHeight: .infinity)
     }
 
     private var settingsScreen: some View {
