@@ -1756,7 +1756,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         }
         let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 620, height: 92), styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
-        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true
+        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false
         p.identifier = NSUserInterfaceItemIdentifier("kitbridge-call-panel")
         p.level = .statusBar; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.isMovable = true
