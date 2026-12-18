@@ -1387,9 +1387,11 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                                      accessibilityDescription: "LumaLink")
         item.button?.contentTintColor = onCall ? .systemGreen : nil
         let m = NSMenu()
-        let open = m.addItem(withTitle: "Open LumaLink", action: #selector(openMainWindow), keyEquivalent: "o")
+        // Avoid a default keyboard-selected row: it creates the large blue
+        // focus wash as soon as the menu opens.
+        let open = m.addItem(withTitle: "Open LumaLink", action: #selector(openMainWindow), keyEquivalent: "")
         open.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
-        open.attributedTitle = NSAttributedString(string: "Open LumaLink", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.controlAccentColor])
+        open.attributedTitle = NSAttributedString(string: "Open LumaLink", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.labelColor])
         let card = NSMenuItem()
         let host = NSHostingView(rootView: DeviceCard(name: phone.isEmpty ? "Phone" : phone, connected: conn != nil,
                                                       battery: battery, charging: charging, onCall: callPanel != nil, version: phoneVersion))
