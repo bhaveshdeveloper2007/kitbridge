@@ -679,7 +679,7 @@ private struct KitbridgeDashboard: View {
                                     Text(digit).font(.system(size: 21, weight: .semibold, design: .rounded))
                                     Text(letters.isEmpty ? " " : letters).font(.system(size: 7, weight: .bold)).tracking(1.3).foregroundStyle(.secondary)
                                 }.frame(width: 82, height: 66).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 17)).overlay(RoundedRectangle(cornerRadius: 17).stroke(.white.opacity(0.1)))
-                            }.buttonStyle(.plain).disabled(!addingCall && !call.id.isEmpty && !(call.advancedControls && call.can.contains("dtmf"))).scaleEffect(dialPulse && digit == dialDigits.last.map(String.init) ? 1.05 : 1)
+                            }.buttonStyle(LumaKeyStyle()).disabled(!addingCall && !call.id.isEmpty && !(call.advancedControls && call.can.contains("dtmf"))).scaleEffect(dialPulse && digit == dialDigits.last.map(String.init) ? 1.05 : 1)
                         }
                     }
                 }
@@ -1023,6 +1023,20 @@ private struct KitbridgeActionStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduce ? 0.92 : 1)
             .brightness(configuration.isPressed ? 0.12 : 0)
             .animation(.spring(response: 0.2, dampingFraction: 0.58), value: configuration.isPressed)
+    }
+}
+
+private struct LumaKeyStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 17))
+            .background(Color.mint.opacity(configuration.isPressed ? 0.28 : 0.05), in: RoundedRectangle(cornerRadius: 17))
+            .overlay(RoundedRectangle(cornerRadius: 17).stroke(configuration.isPressed ? Color.mint.opacity(0.85) : .white.opacity(0.11), lineWidth: configuration.isPressed ? 1.5 : 1))
+            .shadow(color: .mint.opacity(configuration.isPressed ? 0.45 : 0), radius: 16)
+            .scaleEffect(configuration.isPressed && !reduce ? 0.92 : 1)
+            .brightness(configuration.isPressed ? 0.10 : 0)
+            .animation(.spring(response: 0.16, dampingFraction: 0.62), value: configuration.isPressed)
     }
 }
 
