@@ -786,38 +786,50 @@ private struct KitbridgeDashboard: View {
     }
 
     private var settingsScreen: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Text("Settings").font(.largeTitle.bold())
-            Text("Call audio and sharing").font(.headline).foregroundStyle(.secondary)
-            Button(action: onAudio) {
-                Label(model.audioEnabled ? "Mac microphone and speakers enabled" : "Mac call audio disabled",
-                      systemImage: model.audioEnabled ? "waveform" : "waveform.slash").frame(maxWidth: .infinity, alignment: .leading)
-            }.buttonStyle(KitbridgeActionStyle(tint: model.audioEnabled ? .mint : .gray))
-            Button(action: onClipboard) {
-                Label(model.clipboardEnabled ? "Clipboard sharing enabled" : "Clipboard sharing disabled",
-                      systemImage: model.clipboardEnabled ? "doc.on.clipboard" : "clipboard").frame(maxWidth: .infinity, alignment: .leading)
-            }.buttonStyle(KitbridgeActionStyle(tint: model.clipboardEnabled ? .blue : .gray))
-            Button(action: onTogglePhoneMic) {
-                Label(model.mutePhoneMicForMacAudio ? "Phone mic muted while Mac audio is active" : "Phone mic stays on during Mac audio",
-                      systemImage: model.mutePhoneMicForMacAudio ? "mic.slash" : "mic").frame(maxWidth: .infinity, alignment: .leading)
-            }.buttonStyle(KitbridgeActionStyle(tint: model.mutePhoneMicForMacAudio ? .orange : .gray))
-            Text("Choose Kitbridge / Mac to use this Mac’s microphone and speakers, or switch call audio back to the phone earpiece or speaker while the call is active.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("Wi-Fi call audio").font(.headline).foregroundStyle(.secondary)
-            Button(action: onSetupWirelessCallAudio) {
-                Label("Set up Wi-Fi fallback using USB", systemImage: "wifi")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.buttonStyle(KitbridgeActionStyle(tint: .mint))
-            Text("Connect the phone by USB, enable USB debugging, and allow this Mac. This enables ADB over Wi-Fi on port 5555, so you can turn off the separate Wireless debugging toggle. Keep USB debugging enabled and use a trusted Wi-Fi network; repeat setup after the phone or ADB restarts. The phone and Mac must still be able to reach each other.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if !model.callAudioSetupStatus.isEmpty {
-                Text(model.callAudioSetupStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Settings").font(.largeTitle.bold())
+                Text("Call audio, sharing and connection").font(.subheadline).foregroundStyle(.secondary)
+                Text("CALL AUDIO AND SHARING").font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.top, 2)
+                VStack(spacing: 0) {
+                    Text("Call audio route").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Use this Mac’s microphone and speakers, or switch audio back to the phone while a call is active.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 4) {
+                        ForEach([(String("earpiece"), "Phone earpiece"), ("speaker", "Phone speaker"), ("mac", "LumaLink / Mac")], id: \.0) { route, title in
+                            Button(title) { onRoute(route) }.buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(model.audioRoute == route ? .black : .secondary).frame(maxWidth: .infinity).padding(8).background(model.audioRoute == route ? .mint : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }.padding(4).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10)).padding(.top, 10)
+                }.padding(14).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                settingsToggle("Mac microphone and speakers enabled", "Call audio plays through this Mac", "waveform", .mint, model.audioEnabled, onAudio)
+                settingsToggle("Clipboard sharing enabled", "Copy on the phone, paste on the Mac", "doc.on.clipboard", .blue, model.clipboardEnabled, onClipboard)
+                settingsToggle("Phone mic muted while Mac audio is active", "Keeps the phone from picking up echo", "mic.slash", .orange, model.mutePhoneMicForMacAudio, onTogglePhoneMic)
+                Text("WI-FI CALL AUDIO").font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.top, 4)
+                HStack(spacing: 12) {
+                    Image(systemName: "wifi").foregroundStyle(.purple).frame(width: 30, height: 30).background(.purple.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 4) { Text("Set up Wi-Fi fallback using USB").font(.subheadline.weight(.semibold)); Text("Connect the phone by USB, enable USB debugging and allow this Mac.").font(.caption).foregroundStyle(.secondary) }
+                    Spacer(); Button("Set up", action: onSetupWirelessCallAudio).buttonStyle(KitbridgeActionStyle(tint: .purple))
+                }.padding(14).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                if !model.callAudioSetupStatus.isEmpty { Text(model.callAudioSetupStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                Spacer()
             }
-            Text("Device").font(.headline).foregroundStyle(.secondary)
-            HStack { Label("\(model.phone.ifEmpty("Phone"))", systemImage: "iphone"); Spacer(); Text(model.connected ? "Connected" : "Offline").foregroundStyle(model.connected ? .mint : .secondary) }
-                .padding(14).background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-            Spacer()
-        }.padding(26)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("DEVICE").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 14) {
+                    Label(model.phone.ifEmpty("Phone"), systemImage: "iphone").font(.headline)
+                    Label(model.connected ? "Connected" : "Offline", systemImage: model.connected ? "checkmark.circle.fill" : "wifi.slash").font(.caption).foregroundStyle(model.connected ? .mint : .secondary)
+                    Divider()
+                    HStack { Text("Battery"); Spacer(); Text(model.battery.map { "\($0)%" } ?? "—") }
+                    HStack { Text("Audio"); Spacer(); Text(routeTitle(model.audioRoute)).fontWeight(.semibold) }
+                    HStack { Text("Clipboard"); Spacer(); Text(model.clipboardEnabled ? "Shared" : "Off").fontWeight(.semibold) }
+                    HStack { Text("Phone mic"); Spacer(); Text(model.mutePhoneMicForMacAudio ? "Muted" : "On").fontWeight(.semibold) }
+                }.font(.caption).padding(16).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(.mint.opacity(0.28)))
+                Spacer()
+            }.frame(width: 210)
+        }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func settingsToggle(_ title: String, _ detail: String, _ icon: String, _ tint: Color, _ enabled: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { HStack(spacing: 12) { Image(systemName: icon).foregroundStyle(tint).frame(width: 30, height: 30).background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 8)); VStack(alignment: .leading, spacing: 3) { Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(tint); Text(detail).font(.caption).foregroundStyle(.secondary) }; Spacer(); Image(systemName: enabled ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(enabled ? tint : .secondary) }.padding(12).background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 14)).overlay(RoundedRectangle(cornerRadius: 14).stroke(tint.opacity(0.35))) }.buttonStyle(.plain)
     }
 
     private var activeCallScreen: some View {
