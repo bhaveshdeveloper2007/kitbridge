@@ -659,9 +659,14 @@ private struct KitbridgeDashboard: View {
     }
 
     private var keypadScreen: some View {
+        HStack(spacing: 22) {
         VStack(spacing: 14) {
-            Text("Keypad").font(.caption.weight(.bold)).tracking(1.7).foregroundStyle(.secondary)
-            Text(dialDigits.isEmpty ? "Enter number" : dialDigits).font(.system(size: 32, weight: .medium, design: .rounded))
+            HStack { Text("Keypad").font(.system(size: 32, weight: .bold, design: .rounded)); Spacer() }
+            HStack(spacing: 0) {
+                Text(dialDigits.isEmpty ? "Enter number" : dialDigits).font(.system(size: 34, weight: .medium, design: .rounded))
+                Spacer()
+                if !dialDigits.isEmpty { Button { dialDigits.removeLast() } label: { Image(systemName: "delete.left").foregroundStyle(.secondary) }.buttonStyle(.plain) }
+            }
                 .lineLimit(1).minimumScaleFactor(0.65).frame(height: 48)
             Text(addingCall ? "Enter a second number, then merge the calls" : !call.id.isEmpty ? (call.advancedControls && call.can.contains("dtmf") ? "Call in progress · tones sent to phone" : "Enable advanced call controls on phone for tones") : model.connected ? "Calling from \(model.phone.ifEmpty("your phone"))" : "Phone disconnected")
                 .font(.caption).foregroundStyle(.secondary)
@@ -673,15 +678,13 @@ private struct KitbridgeDashboard: View {
                                 VStack(spacing: 0) {
                                     Text(digit).font(.system(size: 21, weight: .semibold, design: .rounded))
                                     Text(letters.isEmpty ? " " : letters).font(.system(size: 7, weight: .bold)).tracking(1.3).foregroundStyle(.secondary)
-                                }.frame(width: 62, height: 49).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                                }.frame(width: 82, height: 66).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 17)).overlay(RoundedRectangle(cornerRadius: 17).stroke(.white.opacity(0.1)))
                             }.buttonStyle(.plain).disabled(!addingCall && !call.id.isEmpty && !(call.advancedControls && call.can.contains("dtmf"))).scaleEffect(dialPulse && digit == dialDigits.last.map(String.init) ? 1.05 : 1)
                         }
                     }
                 }
             }
             HStack(spacing: 22) {
-                Button { if !dialDigits.isEmpty { dialDigits.removeLast() } } label: { Image(systemName: "delete.left").font(.title3).frame(width: 40, height: 40) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
                 Button { let n = dialDigits; onNumber(n, addingCall); dialDigits = ""; addingCall = false } label: {
                     Image(systemName: "phone.fill").font(.title3).foregroundStyle(.black).frame(width: 54, height: 54).background(.mint, in: Circle())
                 }.buttonStyle(.plain).disabled(!model.connected || (!call.id.isEmpty && !addingCall) || dialDigits.filter(\.isNumber).count < 3).opacity(model.connected && (call.id.isEmpty || addingCall) ? 1 : 0.45)
@@ -689,6 +692,18 @@ private struct KitbridgeDashboard: View {
             }.padding(.top, 4)
             Spacer(minLength: 0)
         }.padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("RECENT").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+            ForEach(Array(groupedRecentCalls.prefix(6))) { group in
+                HStack(spacing: 8) {
+                    Text(String(group.latest.name.prefix(2)).uppercased()).font(.caption.weight(.bold)).frame(width: 32, height: 32).background(.mint.opacity(0.16), in: Circle())
+                    VStack(alignment: .leading) { Text(group.latest.name).font(.caption.weight(.semibold)); Text(group.latest.number).font(.caption2).foregroundStyle(.secondary) }
+                    Spacer(); Button { onCallRecent(group.latest.number) } label: { Image(systemName: "phone.fill") }.buttonStyle(KitbridgeActionStyle(tint: .mint))
+                }.padding(8).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+            Spacer()
+        }.frame(width: 250).padding(18)
+        }
     }
 
     private var contactsScreen: some View {
