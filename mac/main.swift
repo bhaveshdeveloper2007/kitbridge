@@ -313,6 +313,7 @@ private struct KitbridgeDashboard: View {
     @ObservedObject var model: DashboardModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var navigationSelection
+    @State private var glassPhase: CGFloat = -1.2
     let call: CallModel
     let onSync: () -> Void
     let onAudio: () -> Void
@@ -385,10 +386,19 @@ private struct KitbridgeDashboard: View {
             }
             .clipped()
             .background(LinearGradient(colors: [Color(red: 0.075, green: 0.15, blue: 0.21), Color(red: 0.04, green: 0.061, blue: 0.12), Color(red: 0.11, green: 0.09, blue: 0.21)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                LinearGradient(colors: [.clear, .white.opacity(0.07), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(width: 180).rotationEffect(.degrees(18)).offset(x: glassPhase * 900)
+                    .blendMode(.screen).allowsHitTesting(false)
+            }
         }
         .frame(minWidth: 780, minHeight: 600)
         .preferredColorScheme(.dark)
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: section)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.linear(duration: 7).repeatForever(autoreverses: false)) { glassPhase = 1.2 }
+        }
         .background(KeyboardInputHandler(isEnabled: section == .keypad, onKey: handleKeyboard).frame(width: 0, height: 0))
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("KitbridgeShowKeypad"))) { _ in addingCall = false; section = .keypad }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("KitbridgeAddCall"))) { _ in addingCall = true; dialDigits = ""; section = .keypad }
@@ -405,7 +415,7 @@ private struct KitbridgeDashboard: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 8) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
-                Text("Kitbridge").font(.system(size: 20, weight: .bold, design: .rounded))
+                Text("LumaLink").font(.system(size: 20, weight: .bold, design: .rounded))
             }.padding(.top, 18).padding(.horizontal, 18)
             HStack(spacing: 10) {
                 Circle().fill(model.connected ? .mint : .orange).frame(width: 8, height: 8)
@@ -452,7 +462,7 @@ private struct KitbridgeDashboard: View {
                 .padding(.horizontal, 14).padding(.bottom, 14)
         }
         .frame(width: 210)
-        .background(Color(red: 0.052, green: 0.077, blue: 0.14))
+        .background(.ultraThinMaterial)
         .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.07)).frame(width: 1) }
     }
 
@@ -756,7 +766,7 @@ private struct KitbridgeDashboard: View {
                 }
             }
             Menu {
-                routeItem("mac", title: "Kitbridge / Mac", icon: "laptopcomputer.and.iphone")
+                routeItem("mac", title: "LumaLink / Mac", icon: "laptopcomputer.and.iphone")
                 routeItem("earpiece", title: "Phone earpiece", icon: "iphone.gen3")
                 routeItem("speaker", title: "Phone speaker", icon: "speaker.wave.2")
             } label: {
@@ -792,7 +802,7 @@ private struct KitbridgeDashboard: View {
     }
 
     private func routeTitle(_ route: String) -> String {
-        switch route { case "speaker": return "Phone speaker"; case "earpiece": return "Phone earpiece"; default: return "Kitbridge / Mac" }
+        switch route { case "speaker": return "Phone speaker"; case "earpiece": return "Phone earpiece"; default: return "LumaLink / Mac" }
     }
 
     private func routeIcon(_ route: String) -> String {
@@ -970,8 +980,10 @@ private struct KitbridgeActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .padding(.horizontal, 13).padding(.vertical, 10)
-            .background(tint.opacity(configuration.isPressed ? 0.30 : 0.14), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(configuration.isPressed ? 0.55 : 0.24), lineWidth: 1))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .background(tint.opacity(configuration.isPressed ? 0.30 : 0.12), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(LinearGradient(colors: [.white.opacity(configuration.isPressed ? 0.65 : 0.38), tint.opacity(0.12), .white.opacity(0.18)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+            .shadow(color: tint.opacity(configuration.isPressed ? 0.24 : 0.08), radius: 10, y: 4)
             .foregroundStyle(tint)
             .scaleEffect(configuration.isPressed && !reduce ? 0.92 : 1)
             .brightness(configuration.isPressed ? 0.12 : 0)
@@ -1337,7 +1349,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 700),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Kitbridge"
+        window.title = "LumaLink"
         window.appearance = NSAppearance(named: .darkAqua)
         window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(srgbRed: 0.052, green: 0.077, blue: 0.14, alpha: 1)
@@ -1371,7 +1383,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         updateDashboard()
         let onCall = callPanel != nil
         item.button?.image = NSImage(systemSymbolName: onCall ? "phone.fill" : conn == nil ? "iphone.slash" : "iphone.radiowaves.left.and.right",
-                                     accessibilityDescription: "Kitbridge")
+                                     accessibilityDescription: "LumaLink")
         item.button?.contentTintColor = onCall ? .systemGreen : nil
         let m = NSMenu()
         let open = m.addItem(withTitle: "Open Kitbridge", action: #selector(openMainWindow), keyEquivalent: "o")

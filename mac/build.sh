@@ -23,7 +23,7 @@ cat > "$A/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>com.harshkit.phonebridge.mac</string>
-  <key>CFBundleName</key><string>Kitbridge</string>
+  <key>CFBundleName</key><string>LumaLink</string>
   <key>CFBundleExecutable</key><string>Kitbridge</string>
   <key>CFBundleIconFile</key><string>Kitbridge</string>
   <key>CFBundlePackageType</key><string>APPL</string>

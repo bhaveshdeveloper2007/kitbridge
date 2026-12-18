@@ -8,10 +8,16 @@
 <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
 <rect x="5" y="5" width="1014" height="1014" rx="228" fill="none" stroke="white" stroke-width="10" stroke-opacity=".10"/>
 <g id="mark">
+<path d="M410 278 H350 Q240 278 240 390 V540 Q240 650 350 650 H470" fill="none" stroke="url(#stem)" stroke-width="94" stroke-linecap="round"/>
+<path d="M614 374 H674 Q784 374 784 484 V634 Q784 746 674 746 H554" fill="none" stroke="url(#wing)" stroke-width="94" stroke-linecap="round"/>
+<path d="M390 580 L634 444" fill="none" stroke="url(#arc)" stroke-width="72" stroke-linecap="round"/>
+<path d="M390 560 L625 429" fill="none" stroke="white" stroke-opacity=".6" stroke-width="10" stroke-linecap="round"/>
+<!--
 <path fill="url(#wing)" d="M345 427 H467 Q538 427 597 493 L834 767 Q843 793 811 793 H697 Q644 793 605 750 L345 463Z"/>
 <path fill="url(#arc)" d="M310 446 H383 Q437 446 478 402 L604 267 Q641 227 694 227 H811 Q844 227 832 254 L582 534 Q526 597 445 597 H310Z"/>
 <path fill="#071532" opacity=".22" d="M360 446 L465 417 V596 H360Z"/>
 <path fill="url(#stem)" d="M204 376 Q204 332 238 302 L343 214 Q382 184 382 237 V657 Q382 699 350 727 L244 816 Q204 845 204 793Z"/>
 <path fill="white" opacity=".35" d="M372 213 Q382 212 382 237 V657 Q382 699 350 727 L326 747 Q372 703 372 650Z"/>
+-->
 </g>
 </svg>

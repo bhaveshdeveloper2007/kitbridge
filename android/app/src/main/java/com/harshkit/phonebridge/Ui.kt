@@ -175,10 +175,9 @@ abstract class KitActivity : Activity() {
     }
 
     protected fun card() = LinearLayout(this).apply {
-        background = GradientDrawable().apply {
-            cornerRadius = dp(20).toFloat()
-            setColor(CARD)
-            setStroke(dp(1), 0xFF28344F.toInt())
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0x443E718A, 0x66131E38, 0x443B315A)).apply {
+            cornerRadius = dp(24).toFloat()
+            setStroke(dp(1), 0x55C8EEFF)
         }
         setPadding(dp(18), dp(18), dp(18), dp(18))
         elevation = dp(3).toFloat()
@@ -243,7 +242,7 @@ abstract class KitActivity : Activity() {
             setPadding(dp(16), dp(8), dp(16), dp(8))
             background = RippleDrawable(
                 ColorStateList.valueOf(0x44FFFFFF),
-                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, shade(accent, 0.72f))).apply {
+                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf((accent and 0x00FFFFFF) or 0x88000000.toInt(), 0x88334058.toInt())).apply {
                     cornerRadius = dp(15).toFloat()
                     setStroke(dp(1), 0x55FFFFFF)
                 },
@@ -304,7 +303,7 @@ class MainActivity : KitActivity() {
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(ImageView(this).apply { setImageResource(R.mipmap.ic_launcher) },
             LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(9) })
-        head.addView(text("Kitbridge", 27f, Color.WHITE, HEAVY), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(text("LumaLink", 27f, Color.WHITE, HEAVY), LinearLayout.LayoutParams(0, -2, 1f))
         pill = text("", 13f, Color.WHITE, BOLD).apply { setPadding(dp(12), dp(6), dp(12), dp(6)) }
         head.addView(pill)
         col.addView(head, lp(top = 2, bottom = 14))
@@ -615,7 +614,7 @@ class HistoryActivity : KitActivity() {
                 setOnClickListener { _ -> History.remove(kind, items.getJSONObject(i).optLong("t")); render() }
             })
             if (kind == "clip" && !it.optBoolean("img")) row.setOnClickListener { _ ->
-                getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Kitbridge", it.optString("text")))
+                getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("LumaLink", it.optString("text")))
                 Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
             }
             group.addView(row)
