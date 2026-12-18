@@ -382,7 +382,7 @@ private struct KitbridgeDashboard: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .id(section)
-            .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 12)))
+            .transition(.identity)
             }
             .clipped()
             .background(LinearGradient(colors: [Color(red: 0.075, green: 0.15, blue: 0.21), Color(red: 0.04, green: 0.061, blue: 0.12), Color(red: 0.11, green: 0.09, blue: 0.21)], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -394,7 +394,8 @@ private struct KitbridgeDashboard: View {
         }
         .frame(minWidth: 780, minHeight: 600)
         .preferredColorScheme(.dark)
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: section)
+        // Keep navigation immediate: the glass surface should stay stable while
+        // the content changes underneath it.
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.linear(duration: 7).repeatForever(autoreverses: false)) { glassPhase = 1.2 }
@@ -1422,6 +1423,7 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
                 row.attributedTitle = NSAttributedString(string: row.title, attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium), .foregroundColor: NSColor.labelColor])
             }
         }
+        m.appearance = NSAppearance(named: .darkAqua)
         m.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
         item.menu = m
     }
