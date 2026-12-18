@@ -1702,6 +1702,10 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             (macAnswerAcceptedNumber.isEmpty || incomingNumber.isEmpty ||
              macAnswerAcceptedNumber.filter(\.isNumber) == incomingNumber.filter(\.isNumber))
         let previousID = call.id
+        let previousState = call.state
+        let wasStartedFromMac = previousID == macOutgoingCallID ||
+            macAudioCallID == macOutgoingCallID || macAudioCallID == id
+        let becameActive = state == "active" && (previousID != id || previousState != "active")
         let dialedNumber = previousID == macOutgoingCallID ? call.dialedNumber : ""
         if previousID == macOutgoingCallID, macAudioCallID == macOutgoingCallID {
             macAudioCallID = id
@@ -1744,6 +1748,12 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             macAnswerAcceptedNumber = ""
             macAudioCallID = id
             call.audioStatus = "Connecting Mac audio…"
+        }
+        // Choose the audio destination once as the call becomes active. Keep a
+        // Mac-placed call on the Mac; calls started on the handset stay on its
+        // normal earpiece unless the user changes the route during the call.
+        if becameActive {
+            setCallAudioRoute((wasStartedFromMac || acceptedAnswerMatches) ? "mac" : "earpiece")
         }
         if call.state == "active", macAudioCallID == id, callAudioRoute == "mac" {
             if audioProcess == nil {
@@ -2180,10 +2190,11 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     }
 
     func placeCall(_ n: String) {
-        macAudioCallID = callAudioRoute == "mac" ? macOutgoingCallID : nil
+        macAudioCallID = macOutgoingCallID
         macAnswerRequestID = nil
         call.id = macOutgoingCallID; call.dialedNumber = n; call.callerNumber = n; call.name = phoneContactName(for: n) ?? macContactName(for: n) ?? n; call.app = "Phone"
         call.state = "dialing"; call.can = []; call.photo = phoneContactPhoto(for: n); call.since = nil; call.audioLive = false; call.pending = ""
+        setCallAudioRoute("mac")
         recordRecentCall(number: n, direction: "outgoing")
         presentCallPanel()
         lookupMacContact(n)
