@@ -1515,15 +1515,27 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     }
 
     private func storeNotification(_ item: KitbridgeNotification) {
-        dashboard.notifications.removeAll { $0.id == item.id }
-        dashboard.notifications.insert(item, at: 0)
-        dashboard.notifications = Array(dashboard.notifications.prefix(100))
-        saveDashboardHistory()
+        // Link frames arrive on the session's background queue. Keep all
+        // ObservableObject mutations on the main queue so SwiftUI reliably
+        // refreshes the Notifications screen (and avoid publishing from a
+        // background thread, which can be dropped or crash in debug builds).
+        let update = { [weak self] in
+            guard let self else { return }
+            self.dashboard.notifications.removeAll { $0.id == item.id }
+            self.dashboard.notifications.insert(item, at: 0)
+            self.dashboard.notifications = Array(self.dashboard.notifications.prefix(100))
+            self.saveDashboardHistory()
+        }
+        if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
     }
 
     private func removeStoredNotification(_ id: String) {
-        dashboard.notifications.removeAll { $0.id == id }
-        saveDashboardHistory()
+        let update = { [weak self] in
+            guard let self else { return }
+            self.dashboard.notifications.removeAll { $0.id == id }
+            self.saveDashboardHistory()
+        }
+        if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
     }
 
     @objc func openMainWindow() { showMainWindow() }
