@@ -1637,6 +1637,16 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     }
 
     @objc func showContactPicker() {
+        // Menu actions run inside AppKit's menu tracking loop. Creating and
+        // activating a second window from that callback can corrupt the
+        // autorelease pool on newer macOS releases. Leave the menu callback
+        // before presenting the picker.
+        DispatchQueue.main.async { [weak self] in
+            self?.presentContactPicker()
+        }
+    }
+
+    private func presentContactPicker() {
         guard conn != nil else { return notice("Your phone isn't connected", "Connect Kitbridge to your phone before placing a call.") }
         let entries = dashboardEntries()
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -1653,8 +1663,10 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
             let name = entry.name
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.contactPickerWindow?.close()
+                guard let picker = self.contactPickerWindow else { return }
+                picker.orderOut(nil)
                 self.contactPickerWindow = nil
+                picker.contentView = nil
                 self.confirmContactDial(number, name: name)
             }
         })
