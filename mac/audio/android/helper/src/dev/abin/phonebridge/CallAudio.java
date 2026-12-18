@@ -62,6 +62,15 @@ final class CallAudio {
     static void selectPhoneRoute(String route) throws Exception {
         AudioManager audio = audioManager();
         boolean speaker = "speaker".equals(route);
+        int mode = audio.getMode();
+        // Cellular calls are owned by Android's telephony audio policy. On
+        // these modes setCommunicationDevice() may return true without moving
+        // the call stream, so use the in-call speaker switch as the authority.
+        if (mode == AudioManager.MODE_IN_CALL || mode == MODE_CALL_SCREENING || mode == MODE_CALL_REDIRECT) {
+            if (android.os.Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice();
+            audio.setSpeakerphoneOn(speaker);
+            return;
+        }
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             int type = speaker ? android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                     : android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
@@ -75,15 +84,18 @@ final class CallAudio {
     static void selectMacRoute() throws Exception {
         AudioManager audio = audioManager();
         if (android.os.Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice();
-        else audio.setSpeakerphoneOn(false);
+        audio.setSpeakerphoneOn(false);
     }
 
     static void restoreIdleRoute() throws Exception {
         AudioManager audio = audioManager();
         audio.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0);
         if (android.os.Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice();
-        else audio.setSpeakerphoneOn(false);
+        audio.setSpeakerphoneOn(false);
     }
+
+    private static final int MODE_CALL_SCREENING = 4;
+    private static final int MODE_CALL_REDIRECT = 5;
 
     static AudioRecord openDownlink() throws Exception {
         AudioFormat format = new AudioFormat.Builder()
