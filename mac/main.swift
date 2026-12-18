@@ -313,7 +313,6 @@ private struct KitbridgeDashboard: View {
     @ObservedObject var model: DashboardModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var navigationSelection
-    @State private var glassPhase: CGFloat = -1.2
     let call: CallModel
     let onSync: () -> Void
     let onAudio: () -> Void
@@ -386,20 +385,11 @@ private struct KitbridgeDashboard: View {
             }
             .clipped()
             .background(LinearGradient(colors: [Color(red: 0.075, green: 0.15, blue: 0.21), Color(red: 0.04, green: 0.061, blue: 0.12), Color(red: 0.11, green: 0.09, blue: 0.21)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay {
-                LinearGradient(colors: [.clear, .white.opacity(0.07), .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(width: 180).rotationEffect(.degrees(18)).offset(x: glassPhase * 900)
-                    .blendMode(.screen).allowsHitTesting(false)
-            }
         }
         .frame(minWidth: 780, minHeight: 600)
         .preferredColorScheme(.dark)
         // Keep navigation immediate: the glass surface should stay stable while
         // the content changes underneath it.
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.linear(duration: 7).repeatForever(autoreverses: false)) { glassPhase = 1.2 }
-        }
         .background(KeyboardInputHandler(isEnabled: section == .keypad, onKey: handleKeyboard).frame(width: 0, height: 0))
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("KitbridgeShowKeypad"))) { _ in addingCall = false; section = .keypad }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("KitbridgeAddCall"))) { _ in addingCall = true; dialDigits = ""; section = .keypad }
