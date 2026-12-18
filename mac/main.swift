@@ -674,25 +674,23 @@ private struct KitbridgeDashboard: View {
                 let typed = dialDigits.filter(\.isNumber)
                 return typed.count >= 3 && contact.dial.filter(\.isNumber).contains(typed)
             }.prefix(3)
-            if !matches.isEmpty {
-                VStack(spacing: 6) {
-                    ForEach(Array(matches)) { match in
-                        HStack(spacing: 10) {
-                            ContactAvatar(name: match.name, photo: match.photo, size: 30)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(match.name).font(.subheadline.weight(.semibold))
-                                Text(match.dial).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption).foregroundStyle(.mint)
-                        }.padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(.mint.opacity(0.08), in: Capsule())
-                            .overlay(Capsule().stroke(.mint.opacity(0.20)))
-                            .contentShape(Capsule())
-                            .onTapGesture { dialDigits = match.dial.filter(\.isNumber) }
-                    }
-                }.frame(maxWidth: 360)
-            }
+            VStack(spacing: 6) {
+                ForEach(Array(matches)) { match in
+                    HStack(spacing: 10) {
+                        ContactAvatar(name: match.name, photo: match.photo, size: 30)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(match.name).font(.subheadline.weight(.semibold))
+                            Text(match.dial).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption).foregroundStyle(.mint)
+                    }.padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.mint.opacity(0.08), in: Capsule())
+                        .overlay(Capsule().stroke(.mint.opacity(0.20)))
+                        .contentShape(Capsule())
+                        .onTapGesture { dialDigits = match.dial.filter(\.isNumber) }
+                }
+            }.frame(width: 360, height: 124, alignment: .top)
             VStack(spacing: 9) {
                 ForEach(Array(keypad.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: 9) {
