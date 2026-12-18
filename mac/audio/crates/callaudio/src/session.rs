@@ -80,6 +80,8 @@ type Events = Arc<dyn Fn(SessionEvent) + Send + Sync>;
 
 enum Input {
     Microphone(Vec<f32>),
+    MicrophoneFailure(String),
+    SpeakerFailure(String),
     CallerLevel(f32),
     CallLive(bool),
     PhoneGone(Result<(), String>),
@@ -280,6 +282,28 @@ fn run(
             }
         }
         match received.recv_timeout(POLL) {
+            Ok(Input::SpeakerFailure(error)) => {
+                log::warn!("logName=speakerStreamLost, error={error}");
+                if let Some(audio) = live.as_mut() {
+                    match audio.reopen_speaker(config, via.buffer_ms(), inputs.clone(), events) {
+                        Ok(()) => events(SessionEvent::Live { via }),
+                        Err(reopen_error) => events(SessionEvent::Warning {
+                            message: format!("Mac speaker couldn't reconnect: {reopen_error}"),
+                        }),
+                    }
+                }
+            }
+            Ok(Input::MicrophoneFailure(error)) => {
+                log::warn!("logName=microphoneStreamLost, error={error}");
+                if let Some(audio) = live.as_mut() {
+                    match audio.reopen_microphone(config, inputs.clone(), events) {
+                        Ok(()) => events(SessionEvent::Live { via }),
+                        Err(reopen_error) => events(SessionEvent::Warning {
+                            message: format!("Mac microphone couldn't reconnect: {reopen_error}"),
+                        }),
+                    }
+                }
+            }
             Ok(Input::Microphone(chunk)) => {
                 microphone_level = if config.mute_mac_mic {
                     0.0
@@ -513,8 +537,8 @@ fn connect(port: u16) -> Result<TcpStream, String> {
 
 /// The Mac's speaker and microphone while a call is live.
 struct LiveAudio {
-    _speaker: OpenStream,
-    _microphone: Option<OpenStream>,
+    speaker: Option<OpenStream>,
+    microphone: Option<OpenStream>,
     to_link: Option<Resampler>,
     pending: Vec<f32>,
     buffer: Arc<Mutex<PlayoutBuffer>>,
@@ -529,33 +553,16 @@ impl LiveAudio {
         inputs: SyncSender<Input>,
         events: &Events,
     ) -> Result<Self, String> {
-        let speaker_events = Arc::clone(events);
-        let speaker = sound::open_speaker(
+        let speaker = open_speaker_stream(
             config.speaker.as_deref(),
             Arc::clone(&playback.buffer),
-            move |error| {
-                speaker_events(SessionEvent::Warning {
-                    message: format!("Speaker problem: {error}"),
-                });
-            },
+            inputs.clone(),
+            Arc::clone(events),
         )?;
-        let mic_events = Arc::clone(events);
-        let microphone = sound::open_microphone(
+        let microphone = open_microphone_stream(
             config.microphone.as_deref(),
-            move |samples| {
-                // A full queue means the link is behind; dropping keeps the delay short.
-                if inputs
-                    .try_send(Input::Microphone(samples.to_vec()))
-                    .is_err()
-                {
-                    log::debug!("logName=micChunkDropped");
-                }
-            },
-            move |error| {
-                mic_events(SessionEvent::Warning {
-                    message: format!("Microphone problem: {error}"),
-                })
-            },
+            inputs.clone(),
+            Arc::clone(events),
         );
         let microphone = match microphone {
             Ok(microphone) => Some(microphone),
@@ -583,12 +590,80 @@ impl LiveAudio {
             to_link: microphone
                 .as_ref()
                 .map(|mic| Resampler::new(mic.rate, protocol::SAMPLE_RATE)),
-            _speaker: speaker,
-            _microphone: microphone,
+            speaker: Some(speaker),
+            microphone,
             pending: Vec::new(),
             buffer: Arc::clone(&playback.buffer),
             rate: Arc::clone(&playback.rate),
         })
+    }
+
+    fn reopen_speaker(
+        &mut self,
+        config: &SessionConfig,
+        buffer_ms: u32,
+        inputs: SyncSender<Input>,
+        events: &Events,
+    ) -> Result<(), String> {
+        self.speaker.take();
+        let mut last_error = String::new();
+        let mut reopened = None;
+        for delay in [120, 250, 500] {
+            thread::sleep(Duration::from_millis(delay));
+            match open_speaker_stream(
+                config.speaker.as_deref(),
+                Arc::clone(&self.buffer),
+                inputs.clone(),
+                Arc::clone(events),
+            ) {
+                Ok(speaker) => {
+                    reopened = Some(speaker);
+                    break;
+                }
+                Err(error) => last_error = error,
+            }
+        }
+        let speaker = reopened.ok_or_else(|| last_error.clone())?;
+        let per_ms = speaker.rate as usize / 1000;
+        let mut buffer = self
+            .buffer
+            .lock()
+            .map_err(|_| "The playback buffer broke.".to_owned())?;
+        buffer.clear();
+        buffer.resize(per_ms * buffer_ms as usize, per_ms * buffer_ms as usize * 4);
+        drop(buffer);
+        self.rate.store(speaker.rate, Ordering::SeqCst);
+        self.speaker = Some(speaker);
+        Ok(())
+    }
+
+    fn reopen_microphone(
+        &mut self,
+        config: &SessionConfig,
+        inputs: SyncSender<Input>,
+        events: &Events,
+    ) -> Result<(), String> {
+        self.microphone.take();
+        let mut last_error = String::new();
+        let mut reopened = None;
+        for delay in [120, 250, 500] {
+            thread::sleep(Duration::from_millis(delay));
+            match open_microphone_stream(
+                config.microphone.as_deref(),
+                inputs.clone(),
+                Arc::clone(events),
+            ) {
+                Ok(microphone) => {
+                    reopened = Some(microphone);
+                    break;
+                }
+                Err(error) => last_error = error,
+            }
+        }
+        let microphone = reopened.ok_or_else(|| last_error.clone())?;
+        self.to_link = Some(Resampler::new(microphone.rate, protocol::SAMPLE_RATE));
+        self.microphone = Some(microphone);
+        Ok(())
     }
 
     fn send(
@@ -618,6 +693,56 @@ impl LiveAudio {
         }
         Ok(())
     }
+}
+
+fn open_speaker_stream(
+    id: Option<&str>,
+    buffer: Arc<Mutex<PlayoutBuffer>>,
+    inputs: SyncSender<Input>,
+    events: Events,
+) -> Result<OpenStream, String> {
+    let reported = Arc::new(AtomicBool::new(false));
+    let error_reported = Arc::clone(&reported);
+    sound::open_speaker(id, buffer, move |error| {
+        if error_reported.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _ = inputs.try_send(Input::SpeakerFailure(error.clone()));
+        events(SessionEvent::Warning {
+            message: format!("Speaker problem: {error}"),
+        });
+    })
+}
+
+fn open_microphone_stream(
+    id: Option<&str>,
+    inputs: SyncSender<Input>,
+    events: Events,
+) -> Result<OpenStream, String> {
+    let mic_inputs = inputs.clone();
+    let reported = Arc::new(AtomicBool::new(false));
+    let error_reported = Arc::clone(&reported);
+    sound::open_microphone(
+        id,
+        move |samples| {
+            // A full queue means the link is behind; dropping keeps the delay short.
+            if mic_inputs
+                .try_send(Input::Microphone(samples.to_vec()))
+                .is_err()
+            {
+                log::debug!("logName=micChunkDropped");
+            }
+        },
+        move |error| {
+            if error_reported.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let _ = inputs.try_send(Input::MicrophoneFailure(error.clone()));
+            events(SessionEvent::Warning {
+                message: format!("Microphone problem: {error}"),
+            });
+        },
+    )
 }
 
 fn stop_recording(recorder: &mut Option<WavRecorder>, events: &Events) {

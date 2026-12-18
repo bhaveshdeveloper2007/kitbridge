@@ -2102,15 +2102,18 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
     }
 
     private func retryCallAudioIfNeeded() {
-        guard call.state == "active", callAudioRoute == "mac", audioProcess == nil, audioRetryCount < 2 else { return }
+        guard call.state == "active", callAudioRoute == "mac", audioProcess == nil else { return }
         audioRetryCount += 1
-        call.audioStatus = "Audio link lost · retrying (\(audioRetryCount)/2)…"
+        call.audioStatus = "Audio link lost · reconnecting…"
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.call.state == "active", self.callAudioRoute == "mac", self.audioProcess == nil else { return }
             self.startCallAudio()
         }
         audioRetryWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
+        // Keep trying for the rest of the call, but retry quickly at first and
+        // back off if the phone or network stays unavailable.
+        let delay = min(0.5 + Double(min(audioRetryCount - 1, 5)) * 0.5, 3.0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     func toggleMutePhoneMic() {
