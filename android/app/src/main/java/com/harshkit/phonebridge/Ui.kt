@@ -12,6 +12,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -280,6 +282,30 @@ abstract class KitActivity : Activity() {
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
 }
 
+private class GlassAmbientView(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var phase = 0f
+    private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 9000L; repeatCount = ValueAnimator.INFINITE
+        addUpdateListener { phase = it.animatedFraction; invalidate() }
+    }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); if (ValueAnimator.areAnimatorsEnabled()) animator.start() }
+    override fun onDetachedFromWindow() { animator.cancel(); super.onDetachedFromWindow() }
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat(); val h = height.toFloat()
+        val x1 = w * (0.18f + 0.18f * kotlin.math.sin(phase * Math.PI * 2).toFloat())
+        val y1 = h * 0.16f
+        paint.shader = RadialGradient(x1, y1, w * .72f, intArrayOf(0x6634DCCB, 0x221C9ACC, 0x00000000), null, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        val x2 = w * (0.82f - 0.16f * kotlin.math.sin(phase * Math.PI * 2).toFloat())
+        val y2 = h * 0.78f
+        paint.shader = RadialGradient(x2, y2, w * .62f, intArrayOf(0x552E65FF, 0x221F2C82, 0x00000000), null, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = null
+    }
+}
+
 class MainActivity : KitActivity() {
     private val tick = Handler(Looper.getMainLooper())
     private lateinit var bridge: BridgeView
@@ -410,13 +436,18 @@ class MainActivity : KitActivity() {
 
         // Android 15+ draws edge-to-edge: keep content clear of the status and gesture bars.
         // Scroll area stops at the status bar, so content never slides under the clock.
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(BG); isVerticalScrollBarEnabled = false; clipToPadding = true; addView(col)
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT); isVerticalScrollBarEnabled = false; clipToPadding = true; addView(col)
             setOnApplyWindowInsetsListener { v, ins ->
                 val bars = ins.getInsets(android.view.WindowInsets.Type.systemBars())
                 v.setPadding(0, bars.top, 0, 0)
                 col.setPadding(dp(16), dp(16), dp(16), bars.bottom + dp(32)); ins
             }
+        }
+        setContentView(FrameLayout(this).apply {
+            setBackgroundColor(BG)
+            addView(GlassAmbientView(this@MainActivity), FrameLayout.LayoutParams(-1, -1))
+            addView(scroll, FrameLayout.LayoutParams(-1, -1))
         })
         if (ValueAnimator.areAnimatorsEnabled()) {
             for (i in 0 until minOf(9,col.childCount)) {
