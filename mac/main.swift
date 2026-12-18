@@ -283,6 +283,32 @@ private struct PhoneContactPicker: View {
 }
 
 /// Main, normal Mac app window for Kitbridge. The menu bar remains a quick-action surface.
+private struct SignalLines: View {
+    let connected: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduce || !connected)) { tick in
+            Canvas { ctx, size in
+                let phase = reduce || !connected ? 0 : tick.date.timeIntervalSinceReferenceDate * 1.4
+                let w = size.width, y = size.height * 0.5
+                let colors: [Color] = [.clear, .mint, .cyan, .indigo, .purple, .clear]
+                let ink = GraphicsContext.Shading.linearGradient(Gradient(colors: colors), startPoint: .zero, endPoint: CGPoint(x: w, y: 0))
+                for i in -12...12 {
+                    let n = CGFloat(i)
+                    let rise = CGFloat(sin(phase + Double(i) * 0.14)) * y
+                    var line = Path()
+                    line.move(to: CGPoint(x: 0, y: y))
+                    line.addCurve(to: CGPoint(x: w, y: y),
+                                  control1: CGPoint(x: w * 0.36, y: y + n * 4 + rise),
+                                  control2: CGPoint(x: w * 0.64, y: y - n * 6 - rise))
+                    ctx.opacity = (connected ? 0.82 : 0.32) - Double(abs(i)) * 0.025
+                    ctx.stroke(line, with: ink, lineWidth: i == 0 ? 1.7 : 0.8)
+                }
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 private struct KitbridgeDashboard: View {
     @ObservedObject var model: DashboardModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -354,16 +380,14 @@ private struct KitbridgeDashboard: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background {
-                LinearGradient(colors: [Color(nsColor: .windowBackgroundColor), Color(red: 0.10, green: 0.11, blue: 0.16)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            .id(section)
+            .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 12)))
             }
-            .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
-
-            }
+            .clipped()
+            .background(LinearGradient(colors: [Color(red: 0.075, green: 0.15, blue: 0.21), Color(red: 0.04, green: 0.061, blue: 0.12), Color(red: 0.11, green: 0.09, blue: 0.21)], startPoint: .topLeading, endPoint: .bottomTrailing))
         }
         .frame(minWidth: 780, minHeight: 600)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .preferredColorScheme(.dark)
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: section)
         .background(KeyboardInputHandler(isEnabled: section == .keypad, onKey: handleKeyboard).frame(width: 0, height: 0))
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("KitbridgeShowKeypad"))) { _ in addingCall = false; section = .keypad }
@@ -380,9 +404,9 @@ private struct KitbridgeDashboard: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 8) {
-                Image(systemName: "phone.connection.fill").foregroundStyle(.mint)
-                Text("Kitbridge").font(.headline)
-            }.padding(.top, 34).padding(.horizontal, 18)
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 42, height: 42)
+                Text("Kitbridge").font(.system(size: 20, weight: .bold, design: .rounded))
+            }.padding(.top, 18).padding(.horizontal, 18)
             HStack(spacing: 10) {
                 Circle().fill(model.connected ? .mint : .orange).frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 3) {
@@ -401,7 +425,7 @@ private struct KitbridgeDashboard: View {
                         HStack(spacing: 10) {
                             Label(item.rawValue, systemImage: item.icon)
                                 .font(.system(size: 13, weight: .medium))
-                                .symbolEffect(.bounce, value: section == item)
+                                .symbolEffect(.bounce, options: .speed(1.3), value: !reduceMotion && section == item)
                             Spacer(minLength: 0)
                         }
                         .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
@@ -418,17 +442,17 @@ private struct KitbridgeDashboard: View {
                                 RoundedRectangle(cornerRadius: 10).strokeBorder(.mint.opacity(0.18), lineWidth: 1)
                             }
                         }
-                        .foregroundStyle(section == item ? .primary : .secondary)
+                        .foregroundStyle(section == item ? Color.mint : Color.white.opacity(0.68))
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
             }.padding(.horizontal, 10)
             Spacer()
-            Label("Audio routed to this Mac", systemImage: "waveform").font(.caption2).foregroundStyle(.secondary)
+            Label(model.connected ? routeTitle(model.audioRoute) : "Offline", systemImage: routeIcon(model.audioRoute)).font(.caption2).foregroundStyle(.secondary)
                 .padding(.horizontal, 14).padding(.bottom, 14)
         }
-        .frame(width: 194)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.74))
+        .frame(width: 210)
+        .background(Color(red: 0.052, green: 0.077, blue: 0.14))
         .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.07)).frame(width: 1) }
     }
 
@@ -436,14 +460,17 @@ private struct KitbridgeDashboard: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Calls").font(.largeTitle.bold())
+                    Text("Calls").font(.system(size: 32, weight: .bold, design: .rounded))
                     Text(model.connected ? "Ready to call from \(model.phone.ifEmpty("your phone"))" : "Connect your phone to get started")
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
+                SignalLines(connected: model.connected).frame(minWidth: 20, maxWidth: .infinity, maxHeight: 76).layoutPriority(-1)
                 Button { section = .keypad } label: { Label("New call", systemImage: "phone.fill") }
                     .disabled(!model.connected || !call.id.isEmpty).buttonStyle(KitbridgeActionStyle(tint: .mint))
             }
+            .padding(.horizontal, 20).frame(height: 98)
+            .background(LinearGradient(colors: [Color.mint.opacity(0.11), Color.indigo.opacity(0.22)], startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 22))
+            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.1)))
             HStack {
                 Text("Recent calls").font(.title2.weight(.semibold))
                 Spacer()
@@ -511,7 +538,8 @@ private struct KitbridgeDashboard: View {
                                     }
                                 }
                             }
-                            .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+                            .background(.white.opacity(0.049), in: RoundedRectangle(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.06)).allowsHitTesting(false))
                         }
                     }
                 }
@@ -702,11 +730,12 @@ private struct KitbridgeDashboard: View {
     private var activeCallScreen: some View {
         VStack(spacing: 18) {
             Spacer()
-            ZStack {
-                Circle().fill(LinearGradient(colors: [.indigo.opacity(0.9), .blue.opacity(0.45)], startPoint: .topLeading, endPoint: .bottomTrailing)).frame(width: 100, height: 100)
-                Text(call.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased())
-                    .font(.system(size: 34, weight: .semibold, design: .rounded)).foregroundStyle(.white)
-            }.shadow(color: .blue.opacity(0.25), radius: 20)
+            ContactAvatar(name: call.name, photo: call.photo, size: 100)
+                .background {
+                    Circle().stroke(AngularGradient(colors: [.mint,.cyan,.indigo,.purple,.mint], center: .center), lineWidth: 2)
+                        .padding(-6).scaleEffect(reduceMotion ? 1 : 1 + min(1, CGFloat(call.audioLevel)) * 0.12)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: call.audioLevel)
+                }.shadow(color: .cyan.opacity(0.22), radius: 24)
             Text(call.name.ifEmpty("Unknown caller")).font(.title.weight(.semibold))
             Text(call.state == "ringing" ? "Incoming call · \(call.callerNumber)" : call.state == "dialing" ? "Calling… · Connected via \(model.phone.ifEmpty("phone"))" : call.held ? "On hold · Connected via \(model.phone.ifEmpty("phone"))" : "\(call.audioLive ? call.since.map { callDuration($0, now: timeNow) } ?? "00:00" : "Connecting audio…") · Connected via \(model.phone.ifEmpty("phone"))")
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -937,13 +966,15 @@ private struct KeyboardInputHandler: NSViewRepresentable {
 
 private struct KitbridgeActionStyle: ButtonStyle {
     let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduce
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .padding(.horizontal, 13).padding(.vertical, 10)
             .background(tint.opacity(configuration.isPressed ? 0.30 : 0.14), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(tint.opacity(configuration.isPressed ? 0.55 : 0.24), lineWidth: 1))
             .foregroundStyle(tint)
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .scaleEffect(configuration.isPressed && !reduce ? 0.92 : 1)
+            .brightness(configuration.isPressed ? 0.12 : 0)
             .animation(.spring(response: 0.2, dampingFraction: 0.58), value: configuration.isPressed)
     }
 }
@@ -1307,6 +1338,9 @@ final class Bridge: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNot
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 700),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Kitbridge"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = NSColor(srgbRed: 0.052, green: 0.077, blue: 0.14, alpha: 1)
         window.identifier = NSUserInterfaceItemIdentifier("kitbridge.main")
         window.isRestorable = false
         window.isReleasedWhenClosed = false

@@ -41,89 +41,90 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Dark iOS palette: true-black canvas, raised grey cards, system accent colours.
-private const val BG = 0xFF000000.toInt()
-private const val CARD = 0xFF1C1C1E.toInt()
-private const val SEP = 0xFF38383A.toInt()
-private const val GREY = 0xFF8E8E93.toInt()
+// Midnight surfaces and signal colours.
+private const val BG = 0xFF090E1C.toInt()
+private const val CARD = 0xFF151D31.toInt()
+private const val SEP = 0xFF303B53.toInt()
+private const val GREY = 0xFFA7B5D1.toInt()
 private const val PINK = 0xFFFF375F.toInt()
-private const val GREEN = 0xFF30D158.toInt()
+private const val GREEN = 0xFF53EAC9.toInt()
 private const val CYAN = 0xFF64D2FF.toInt()
-private const val IOS_GREEN = 0xFF30D158.toInt()
+private const val IOS_GREEN = 0xFF53EAC9.toInt()
 private const val ORANGE = 0xFFFF9F0A.toInt()
 private const val BLUE = 0xFF0A84FF.toInt()
 private const val PURPLE = 0xFFBF5AF2.toInt()
 private val BOLD = Typeface.create("sans-serif", Typeface.BOLD)
 private val HEAVY = Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), 800, false)
 
-/**
- * The hero: phone and Mac joined by the Harshkit bridge from the app icon. While connected the bar
- * glows and a soft light travels phone → Mac; when not, it sits grey and still.
- */
+/** A travelling signal between the paired devices. */
 class BridgeView(c: Context) : View(c) {
     var connected = false
         set(v) {
             if (field != v) {
                 field = v
-                if (v && ValueAnimator.areAnimatorsEnabled()) pulse.start() else pulse.cancel()
+                syncMotion()
                 invalidate()
             }
         }
     private var t = 0f
+    private var visible = false
     private val pulse = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 1500; repeatCount = ValueAnimator.INFINITE
-        interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+        duration = 3400
+        repeatCount = ValueAnimator.INFINITE
+        interpolator = android.view.animation.LinearInterpolator()
         addUpdateListener { t = it.animatedValue as Float; invalidate() }
     }
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val d = resources.displayMetrics.density
-
-    override fun onDetachedFromWindow() { super.onDetachedFromWindow(); pulse.cancel() }
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); if (connected && ValueAnimator.areAnimatorsEnabled()) pulse.start() }
-
+    private fun syncMotion() {
+        if (visible && connected && ValueAnimator.areAnimatorsEnabled()) {
+            if (!pulse.isStarted) pulse.start()
+        } else pulse.cancel()
+    }
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        visible = isVisible
+        syncMotion()
+    }
+    override fun onDetachedFromWindow() {
+        visible = false
+        pulse.cancel()
+        super.onDetachedFromWindow()
+    }
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val path = android.graphics.Path()
+    private var ink: android.graphics.Shader? = null
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        ink = android.graphics.LinearGradient(w*.16f,0f,w*.84f,0f,
+            intArrayOf(GREEN, CYAN, 0xFFA38AFF.toInt()),null,android.graphics.Shader.TileMode.CLAMP)
+    }
     override fun onDraw(cv: Canvas) {
-        val h = height.toFloat(); val w = width.toFloat(); val cy = h / 2
-        val metal = android.graphics.LinearGradient(0f, 0f, 0f, h, Color.WHITE, 0xFF9E9EA3.toInt(), android.graphics.Shader.TileMode.CLAMP)
-        // phone
-        val pw = h * 0.52f; val ph = h * 0.92f; val px = w * 0.16f
-        val phone = RectF(px, cy - ph / 2, px + pw, cy + ph / 2)
-        // Mac display + stand
-        val mw = h * 1.05f; val mh = h * 0.68f; val mx = w * 0.84f - mw
-        val screen = RectF(mx, cy - mh / 2 - h * 0.08f, mx + mw, cy + mh / 2 - h * 0.08f)
-        // bridge
-        val bar = RectF(phone.right - pw * 0.25f, cy - h * 0.085f, screen.left + mw * 0.12f, cy + h * 0.085f)
-
-        if (connected) { // glow under the bar
-            p.shader = null; p.color = 0xFF5E5CE6.toInt(); p.alpha = 90
-            p.maskFilter = android.graphics.BlurMaskFilter(h * 0.16f, android.graphics.BlurMaskFilter.Blur.NORMAL)
-            cv.drawRoundRect(bar, bar.height(), bar.height(), p)
-            p.maskFilter = null; p.alpha = 255
-        }
-        p.shader = metal
-        cv.drawRoundRect(phone, pw * 0.22f, pw * 0.22f, p)
-        cv.drawRoundRect(screen, h * 0.1f, h * 0.1f, p)
-        val stand = android.graphics.Path().apply {
-            moveTo(screen.centerX() - h * 0.07f, screen.bottom); lineTo(screen.centerX() + h * 0.07f, screen.bottom)
-            lineTo(screen.centerX() + h * 0.1f, screen.bottom + h * 0.17f); lineTo(screen.centerX() - h * 0.1f, screen.bottom + h * 0.17f); close()
-        }
-        cv.drawPath(stand, p)
-        cv.drawRoundRect(RectF(screen.centerX() - h * 0.2f, screen.bottom + h * 0.15f, screen.centerX() + h * 0.2f, screen.bottom + h * 0.21f), h, h, p)
-        p.shader = null; p.color = 0xFF111114.toInt()
-        val bz = pw * 0.09f
-        cv.drawRoundRect(RectF(phone.left + bz, phone.top + bz, phone.right - bz, phone.bottom - bz), pw * 0.15f, pw * 0.15f, p)
-        cv.drawRoundRect(RectF(screen.left + bz, screen.top + bz, screen.right - bz, screen.bottom - bz), h * 0.06f, h * 0.06f, p)
-
-        p.shader = if (connected) android.graphics.LinearGradient(bar.left, 0f, bar.right, 0f,
-            intArrayOf(0xFF2997FF.toInt(), 0xFF5E5CE6.toInt(), 0xFFBF5AF2.toInt()), null, android.graphics.Shader.TileMode.CLAMP) else null
-        p.color = 0xFF3A3A3C.toInt()
-        cv.drawRoundRect(bar, bar.height(), bar.height(), p)
-        if (connected) { // travelling light, clipped to the bar
-            val x = bar.left + (bar.width() + bar.height() * 2) * t - bar.height()
-            p.shader = android.graphics.RadialGradient(x, cy, bar.height() * 1.4f, 0xCCFFFFFF.toInt(), 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP)
-            cv.save(); cv.clipPath(android.graphics.Path().apply { addRoundRect(bar, bar.height(), bar.height(), android.graphics.Path.Direction.CW) })
-            cv.drawCircle(x, cy, bar.height() * 1.4f, p); cv.restore()
+        val u = minOf(width / 300f, height / 108f)
+        cv.translate((width-300*u)/2, (height-108*u)/2)
+        cv.scale(u,u)
+        p.style = Paint.Style.STROKE
+        p.shader = if (connected) ink else null
+        p.color = GREY
+        val phase = if (connected) t*6.283185f else 0f
+        for (i in -9..9) {
+            path.rewind()
+            path.moveTo(58f,54f)
+            val lift = if (connected) 36f*kotlin.math.sin(phase+i*.17f) else 0f
+            path.cubicTo(104f,54f+i*4+lift,157f,54f-i*7-lift,222f,54f)
+            p.alpha = if (connected) 215-15*kotlin.math.abs(i) else 60
+            p.strokeWidth = if (i==0) 2f else 1f
+            cv.drawPath(path,p)
         }
         p.shader = null
+        p.color = 0xFFE3EFFF.toInt()
+        p.strokeWidth = 3f
+        cv.drawRoundRect(14f,15f,58f,93f,10f,10f,p)
+        cv.drawLine(30f,85f,42f,85f,p)
+        cv.drawRoundRect(222f,25f,288f,75f,7f,7f,p)
+        cv.drawLine(215f,82f,295f,82f,p)
+        p.style = Paint.Style.FILL
+        p.color = if (connected) GREEN else GREY
+        cv.drawCircle(36f,53f,5f,p)
+        p.color = if (connected) 0xFFBAA6FF.toInt() else GREY
+        cv.drawCircle(255f,50f,5f,p)
     }
 }
 
@@ -177,7 +178,7 @@ abstract class KitActivity : Activity() {
         background = GradientDrawable().apply {
             cornerRadius = dp(20).toFloat()
             setColor(CARD)
-            setStroke(dp(1), 0xFF2C2E39.toInt())
+            setStroke(dp(1), 0xFF28344F.toInt())
         }
         setPadding(dp(18), dp(18), dp(18), dp(18))
         elevation = dp(3).toFloat()
@@ -185,8 +186,14 @@ abstract class KitActivity : Activity() {
 
     protected fun tile(parent: LinearLayout, label: String, color: Int, endMargin: Int, onClick: () -> Unit = {}): TextView {
         val t = card().apply { orientation = LinearLayout.VERTICAL; isClickable = true; isFocusable = true; setOnClickListener { onClick() } }
+        t.setPadding(dp(12),dp(15),dp(10),dp(15))
+        t.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(
+            (color and 0x00FFFFFF) or 0x29000000, CARD)).apply {
+            cornerRadius = dp(19).toFloat()
+            setStroke(dp(1), (color and 0x00FFFFFF) or 0x35000000)
+        }
         animatePress(t)
-        t.addView(text(label, 15f, color, BOLD), lp(bottom = 8))
+        t.addView(text(label, 13f, color, BOLD), lp(bottom = 8))
         val v = text("—", 28f, Color.WHITE, HEAVY).apply { maxLines = 1 }
         t.addView(v)
         parent.addView(t, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = dp(endMargin) })
@@ -295,7 +302,9 @@ class MainActivity : KitActivity() {
         // Header: date eyebrow, large title, live status pill.
         col.addView(text(SimpleDateFormat("EEEE, d MMM", Locale.getDefault()).format(Date()).uppercase(), 13f, GREY, BOLD))
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(text("Kitbridge", 34f, Color.WHITE, HEAVY), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(ImageView(this).apply { setImageResource(R.mipmap.ic_launcher) },
+            LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(9) })
+        head.addView(text("Kitbridge", 27f, Color.WHITE, HEAVY), LinearLayout.LayoutParams(0, -2, 1f))
         pill = text("", 13f, Color.WHITE, BOLD).apply { setPadding(dp(12), dp(6), dp(12), dp(6)) }
         head.addView(pill)
         col.addView(head, lp(top = 2, bottom = 14))
@@ -303,15 +312,15 @@ class MainActivity : KitActivity() {
         // Hero: the bridge itself, who it's linked to, and how fast.
         val hero = card().apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF20243A.toInt(), 0xFF1A1B23.toInt())).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF133645.toInt(), 0xFF251E49.toInt())).apply {
                 cornerRadius = dp(22).toFloat()
-                setStroke(dp(1), 0xFF383B52.toInt())
+                setStroke(dp(1), 0xFF38526B.toInt())
             }
             setPadding(dp(18), dp(22), dp(18), dp(20))
             elevation = dp(7).toFloat()
         }
         bridge = BridgeView(this)
-        hero.addView(bridge, LinearLayout.LayoutParams(-1, dp(118)))
+        hero.addView(bridge, LinearLayout.LayoutParams(-1, dp(102)))
         heroTitle = text("", 20f, Color.WHITE, BOLD).apply { gravity = Gravity.CENTER }
         hero.addView(heroTitle, lp(top = 16))
         heroSub = text("", 15f, GREY).apply { gravity = Gravity.CENTER }
@@ -335,11 +344,11 @@ class MainActivity : KitActivity() {
 
         col.addView(text("Camera & Mic", 22f, Color.WHITE, BOLD), lp(bottom = 8))
         val media = card().apply { orientation = LinearLayout.VERTICAL }
-        media.addView(text("Use this phone as a camera and microphone for your Mac", 17f, Color.WHITE, BOLD))
-        media.addView(text("Start streaming from this phone. Keep Kitbridge connected to your Mac.", 14f, GREY).apply {
+        media.addView(text("Phone camera and microphone", 17f, Color.WHITE, BOLD))
+        media.addView(text("Stream video and audio to your paired Mac.", 14f, GREY).apply {
             setLineSpacing(0f, 1.2f); setPadding(0, dp(7), 0, dp(12))
         })
-        media.addView(actionButton("Open Camera & Mic", 0xFF5865E8.toInt()) {
+        media.addView(actionButton("Open Camera & Mic", 0xFF5747C9.toInt()) {
             startActivity(Intent(this@MainActivity, PhoneCameraActivity::class.java))
         })
         col.addView(media, lp(bottom = 26))
@@ -410,7 +419,15 @@ class MainActivity : KitActivity() {
                 col.setPadding(dp(16), dp(16), dp(16), bars.bottom + dp(32)); ins
             }
         })
-        animateEntrance(col)
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            for (i in 0 until minOf(9,col.childCount)) {
+                val child = col.getChildAt(i)
+                child.alpha = 0f
+                child.translationY = dp(18).toFloat()
+                child.animate().alpha(1f).translationY(0f).setStartDelay(i*32L)
+                    .setDuration(380).setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+            }
+        }
     }
 
     override fun onResume() {

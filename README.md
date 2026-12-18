@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/icon.png" width="128" alt="Kitbridge app icon: a silver and a blue-purple link interlocked"></p>
+<p align="center"><img src="assets/icon.png" width="128" alt="Kitbridge app icon: a folded mint and violet K"></p>
 
 <h1 align="center">Kitbridge</h1>
 

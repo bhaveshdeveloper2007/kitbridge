@@ -4,16 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 GRAY="/System/Library/ColorSync/Profiles/Generic Gray Profile.icc"
-render() { qlmanage -t -s "$2" -o "$T" "$1" >/dev/null 2>&1; mv "$T/$(basename "$1").png" "$3"; }
+swiftc render.swift -o "$T/render"
+render() { "$T/render" "$1" "$2" "$3"; }
 
-# Variants of the master, cut by line:
-#   square = full-bleed, no rounded corners (iOS masks the corners itself)
-#   art    = devices + bridge + spark on transparent, shrunk into Android's 66% safe zone
-#   bg     = just the graphite tile, square
-sed -e 's/rx="228"/rx="0"/' -e '/stroke-opacity=".10"/d' icon.svg > "$T/square.svg"
-sed -e '/url(#bg)"/d' -e '/url(#glowbg)"/d' -e '/sparkglow)"/d' -e '/filter="url(#blur)"/d' -e '/url(#sheen)"/d' -e '/stroke-opacity=".10"/d' \
-    -e 's|<g clip-path="url(#tile)">|<g transform="translate(512 512) scale(.72) translate(-540 -420)">|' icon.svg > "$T/art.svg"
-sed -e 's/rx="228"/rx="0"/' -e '/stroke-opacity=".10"/d' -e '/<!-- bridge glow/,/<!-- AI spark -->/d' -e '/href="#sparkle"/d' icon.svg > "$T/bg.svg"
+# Separate the adaptive foreground from the full-bleed tile.
+sed -e 's/rx="228"/rx="0"/' -e '/stroke-opacity/d' icon.svg > "$T/square.svg"
+sed -e '/<rect/d' -e 's|<g id="mark">|<g transform="translate(512 512) scale(.72) translate(-512 -512)">|' icon.svg > "$T/art.svg"
+sed '/<g id="mark">/,/<\/g>/d' "$T/square.svg" > "$T/bg.svg"
 
 render icon.svg 1024 icon-1024.png
 
@@ -46,7 +43,7 @@ for s in 16 32 128 256 512; do
   sips -z $s $s "$T/mac-1024.png" --out "$S/icon_${s}x${s}.png" >/dev/null
   sips -z $((s*2)) $((s*2)) "$T/mac-1024.png" --out "$S/icon_${s}x${s}@2x.png" >/dev/null
 done
-iconutil -c icns "$S" -o ../mac/PhoneBridge.icns
+iconutil -c icns "$S" -o ../mac/Kitbridge.icns
 
 # Android adaptive icon (Samsung One UI masks it to its own squircle).
 R=../android/app/src/main/res; mkdir -p "$R/mipmap-xxxhdpi" "$R/mipmap-anydpi-v26"
@@ -59,4 +56,4 @@ cat > "$R/mipmap-anydpi-v26/ic_launcher.xml" <<'XML'
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
 </adaptive-icon>
 XML
-echo "icons done"
+sips -Z 256 icon-1024.png --out ../assets/icon.png >/dev/null
