@@ -313,6 +313,8 @@ private struct KitbridgeDashboard: View {
     @ObservedObject var model: DashboardModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var navigationSelection
+    @State private var callSearch = ""
+    @State private var callFilter = "All"
     let call: CallModel
     let onSync: () -> Void
     let onAudio: () -> Void
@@ -472,6 +474,26 @@ private struct KitbridgeDashboard: View {
             .padding(.horizontal, 20).frame(height: 98)
             .background(LinearGradient(colors: [Color.mint.opacity(0.11), Color.indigo.opacity(0.22)], startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 22))
             .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.1)))
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search calls", text: $callSearch).textFieldStyle(.plain)
+                Button { section = .keypad } label: { Label("New call", systemImage: "plus") }
+                    .buttonStyle(KitbridgeActionStyle(tint: .mint)).disabled(!model.connected || !call.id.isEmpty)
+            }
+            .padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            HStack(spacing: 8) {
+                ForEach(["All", "Missed", "Incoming", "Outgoing"], id: \.self) { filter in
+                    Button(filter) { callFilter = filter }.buttonStyle(KitbridgeActionStyle(tint: callFilter == filter ? .mint : .secondary))
+                }
+                Spacer()
+            }
+            HStack(spacing: 8) {
+                Text("FAVORITES").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                ForEach(Array(groupedRecentCalls.prefix(5))) { group in
+                    Text(String(group.latest.name.prefix(2)).uppercased()).font(.caption.weight(.bold)).frame(width: 34, height: 34)
+                        .background(.mint.opacity(0.16), in: Circle()).overlay(Circle().stroke(.mint.opacity(0.5)))
+                }
+            }
             HStack {
                 Text("Recent calls").font(.title2.weight(.semibold))
                 Spacer()
@@ -485,7 +507,14 @@ private struct KitbridgeDashboard: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(groupedRecentCalls) { group in
+                        ForEach(groupedRecentCalls.filter { group in
+                            let query = callSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            let matchesSearch = query.isEmpty || group.latest.name.lowercased().contains(query) || group.latest.number.contains(query)
+                            let matchesFilter = callFilter == "All" || group.entries.contains { entry in
+                                callFilter == "Missed" ? entry.direction == "missed" : callFilter == "Incoming" ? entry.direction == "incoming" : entry.direction == "outgoing"
+                            }
+                            return matchesSearch && matchesFilter
+                        }) { group in
                             VStack(spacing: 0) {
                                 HStack(spacing: 12) {
                                     Button {
