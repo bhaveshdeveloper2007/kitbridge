@@ -1030,7 +1030,6 @@ private struct CallView: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0.08), Color(red: 0.94, green: 0.72, blue: 0.43).opacity(0.18)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
         }
-        .shadow(color: Color(red: 0.94, green: 0.72, blue: 0.43).opacity(0.10), radius: 18, y: 2)
         .environment(\.colorScheme, .dark)
         .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         // Give the caller identity a real AppKit drag surface. SwiftUI Text and image
