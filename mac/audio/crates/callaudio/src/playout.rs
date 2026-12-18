@@ -11,6 +11,7 @@ pub struct PlayoutBuffer {
     target: usize,
     limit: usize,
     playing: bool,
+    last_sample: f32,
 }
 
 impl PlayoutBuffer {
@@ -20,6 +21,7 @@ impl PlayoutBuffer {
             target,
             limit: limit.max(target * 2),
             playing: false,
+            last_sample: 0.0,
         }
     }
 
@@ -32,6 +34,7 @@ impl PlayoutBuffer {
     pub fn clear(&mut self) {
         self.samples.clear();
         self.playing = false;
+        self.last_sample = 0.0;
     }
 
     pub fn push(&mut self, samples: &[f32]) {
@@ -55,26 +58,37 @@ impl PlayoutBuffer {
         for (slot, sample) in out.iter_mut().zip(self.samples.drain(..available)) {
             *slot = sample;
         }
-        if self.playing && available < out.len() && available > 0 {
-            // Fade a short underrun tail instead of cutting the last voice
-            // sample straight to zero, which makes Wi-Fi jitter sound like a click.
+        let underrun = self.playing && available < out.len();
+        if underrun {
+            // Fade the actual waveform instead of replacing it with a ramp
+            // from one sample value. The old ramp flattened the voice tail,
+            // which could sound like a crackle whenever a packet arrived late.
             let fade_before = available.min(240);
-            let fade_after = (out.len() - available).min(240);
             let fade_start = available - fade_before;
-            let fade_len = fade_before + fade_after;
-            let level = out[fade_start];
-            for (index, sample) in out[fade_start..fade_start + fade_len]
-                .iter_mut()
-                .enumerate()
-            {
-                *sample = level * (1.0 - (index + 1) as f32 / fade_len as f32);
+            for (offset, sample) in out[fade_start..available].iter_mut().enumerate() {
+                let gain = (fade_before - offset - 1) as f32 / fade_before.max(1) as f32;
+                *sample *= gain;
             }
-            out[fade_start + fade_len..].fill(0.0);
+            let tail = if available > 0 {
+                out[available - 1]
+            } else {
+                self.last_sample
+            };
+            let fade_after = (out.len() - available).min(240);
+            for offset in 0..fade_after {
+                let gain = (fade_after - offset - 1) as f32 / fade_after.max(1) as f32;
+                out[available + offset] = tail * gain;
+            }
+            out[available + fade_after..].fill(0.0);
+            self.playing = false;
+            self.last_sample = 0.0;
         } else {
             out[available..].fill(0.0);
-        }
-        if self.playing && available < out.len() {
-            self.playing = false;
+            if available > 0 {
+                self.last_sample = out[available - 1];
+            } else if !self.playing {
+                self.last_sample = 0.0;
+            }
         }
     }
 
@@ -106,13 +120,13 @@ mod tests {
         buffer.push(&[0.1, 0.2, 0.3]);
         let mut out = [9.0; 4];
         buffer.fill(&mut out);
-        assert_eq!(out, [0.075, 0.05, 0.025, 0.0]);
+        assert_eq!(out, [0.1 * (2.0 / 3.0), 0.2 * (1.0 / 3.0), 0.0, 0.0]);
         buffer.push(&[0.4]);
         buffer.fill(&mut out);
         assert_eq!(out, [0.0; 4], "must refill to target before resuming");
         buffer.push(&[0.5]);
         buffer.fill(&mut out);
-        assert_eq!(out, [0.3, 0.2, 0.1, 0.0]);
+        assert_eq!(out, [0.4 * 0.5, 0.0, 0.0, 0.0]);
     }
 
     #[test]

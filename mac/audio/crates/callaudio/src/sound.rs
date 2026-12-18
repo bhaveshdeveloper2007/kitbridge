@@ -156,6 +156,7 @@ where
 {
     let channels = usize::from(config.channels.max(1));
     let mut mono = Vec::new();
+    let mut last_sample = 0.0f32;
     device
         .build_output_stream::<T, _, _>(
             config,
@@ -164,7 +165,18 @@ where
                 // Never wait on the network thread from the audio thread.
                 match playout.try_lock() {
                     Ok(mut buffer) => buffer.fill(&mut mono),
-                    Err(_) => mono.fill(0.0),
+                    Err(_) => {
+                        // A brief lock collision must not hard-cut a nonzero
+                        // output sample; taper the missed device block quietly.
+                        let fade = mono.len().min(240);
+                        for (index, sample) in mono[..fade].iter_mut().enumerate() {
+                            *sample = last_sample * (fade - index - 1) as f32 / fade.max(1) as f32;
+                        }
+                        mono[fade..].fill(0.0);
+                    }
+                }
+                if let Some(sample) = mono.last() {
+                    last_sample = *sample;
                 }
                 for (frame, sample) in data.chunks_mut(channels).zip(&mono) {
                     frame.fill(T::from_sample(*sample));
